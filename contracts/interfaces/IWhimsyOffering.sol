@@ -8,4 +8,10 @@ interface IWhimsyOffering is IERC20 {
         address[] calldata claimers,
         uint256[] calldata claimAmounts
     ) external;
+
+    function setRequireSignatureOnTransfer(bool isRequire) external;
+    function setSigner(address assignedSigner) external;
+    function operatorClaim(address claimer) external;
+    function operatorTransfer(address from, address to, uint256 value) external;
+    function claimList(address claimer) external view returns (uint256);
 }
