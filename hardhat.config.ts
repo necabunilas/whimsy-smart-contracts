@@ -1,8 +1,33 @@
-import { HardhatUserConfig } from "hardhat/config";
-import "@nomicfoundation/hardhat-toolbox";
+require("@nomicfoundation/hardhat-toolbox");
+require("dotenv").config();
 
-const config: HardhatUserConfig = {
-  solidity: "0.8.27",
+module.exports = {
+  solidity: {
+    compilers: [
+      {
+        version: "0.8.20",
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 50
+          }
+        }
+      },
+      {
+        version: "0.8.27",
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 50
+          }
+        }
+      }
+    ]
+  },
+  networks: {
+    base: {
+      url: "https://sepolia.base.org", // Base Sepolia RPC
+      chainId: 84532
+    }
+  }
 };
-
-export default config;
