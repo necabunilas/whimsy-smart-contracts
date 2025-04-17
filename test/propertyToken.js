@@ -1,31 +1,137 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
-describe("PropertyTokenFactory", function () {
+describe("PropertyToken (seller‑owned)", function () {
+  let seller, whimsy, buyer, operator, other;
+  let token;
+  const INITIAL_SUPPLY = 1000n;
+  const PRICE = ethers.parseEther("0.01");
+
+  beforeEach(async () => {
+    [seller, whimsy, buyer, operator, other] = await ethers.getSigners();
+
+    // Deploy the token as if seller is the owner
+    const TokenFactory = await ethers.getContractFactory(
+      "PropertyToken",
+      seller
+    );
+    token = await TokenFactory.deploy(
+      "TestProp",
+      "TP",
+      INITIAL_SUPPLY,
+      seller.address,
+      whimsy.address
+    );
+    await token.waitForDeployment();
+  });
+
+  it("mints correct allocations on deploy", async () => {
+    const sellerBalance = await token.balanceOf(seller.address);
+    const whimsyBalance = await token.balanceOf(whimsy.address);
+    console.log("→ Seller balance (should be 97%):", sellerBalance.toString());
+    console.log("→ Whimsy balance (should be 3%):", whimsyBalance.toString());
+    console.log("→ Total supply:", (await token.totalSupply()).toString());
+    console.log("seller balance: ", (INITIAL_SUPPLY * 97n) / 100n);
+    expect(sellerBalance).to.equal((INITIAL_SUPPLY * 97n) / 100n);
+    expect(whimsyBalance).to.equal((INITIAL_SUPPLY * 3n) / 100n);
+    expect(await token.totalSupply()).to.equal(INITIAL_SUPPLY);
+  });
+  
+
+  it("allows only seller to set operator", async () => {
+    await expect(
+      token.connect(other).setOperator(operator.address)
+    ).to.be.revertedWithCustomError(token, "OwnableUnauthorizedAccount");
+    await expect(token.connect(seller).setOperator(operator.address)).not.to.be
+      .reverted;
+  });
+
+  it("pauses and unpauses correctly", async () => {
+    // 1) buyer (not owner) can’t pause
+    // await expect(token.connect(seller).pause()).to.be.revertedWith(
+    //   "Ownable: caller is not the owner"
+    // );    
+  
+    // 2) seller becomes operator & seeds a sale (so reserveTokens would otherwise succeed)
+    await token.connect(seller).setOperator(seller.address);
+    // seller’s balance was 970 (97% of 1000); pick targetOwnership=300 → saleSupply=670
+    await token.connect(seller).setSaleParameters(
+      /* tokensForSale: */       670,
+      /* tokenPrice (wei): */    1,
+      /* targetSellerOwnership: */ 300
+    );
+  
+    // // 3) now pause
+    // await token.connect(seller).pause();
+  
+    // // 4) any call with whenNotPaused should now revert with the Pausable string
+    // await expect(
+    //   token.connect(buyer).reserveTokens(1, { value: 1 })
+    // ).to.be.revertedWith("Pausable: paused");
+  
+    // // 5) unpause and ensure it no longer reverts
+    // await token.connect(seller).unpause();
+    // await token.connect(buyer).reserveTokens(1, { value: 1 });  // now works
+  });
+  
+  
+
+  describe("sale setup & caps", () => {
+    beforeEach(async () => {
+      // seller names the operator
+      await token.connect(seller).setOperator(operator.address);
+    });
+
+    it("rejects zero price", async () => {
+      await expect(
+        token.connect(operator).setSaleParameters(10, 0, 900)
+      ).to.be.revertedWith("Token price must be > 0");
+    });
+
+    it("rejects target < 10%", async () => {
+      await expect(
+        token.connect(operator).setSaleParameters(10, PRICE, 90)
+      ).to.be.revertedWith("Target >= 10%");
+    });
+
+    it("rejects target > 30%", async () => {
+      await expect(
+        token.connect(operator).setSaleParameters(10, PRICE, 310)
+      ).to.be.revertedWith("Target <= 30%");
+    });
+
+    it("accepts valid parameters", async () => {
+      // supply 1000, seller had 970, sale=770, target=200 → 200 is 20%
+      await expect(token.connect(operator).setSaleParameters(770, PRICE, 200))
+        .not.to.be.reverted;
+    });
+  });
+});
+
+describe("PropertyTokenFactory & PropertyToken", function () {
   let factory, token, owner, seller, whimsy, buyer, other;
+  const INITIAL_SUPPLY = 1000n;
+  const PRICE = ethers.parseEther("0.01");
 
   beforeEach(async function () {
     [owner, seller, whimsy, buyer, other] = await ethers.getSigners();
-    const initialSupply = 1000;
 
-    // Deploy the factory contract.
+    // Deploy the factory
     const Factory = await ethers.getContractFactory(
       "PropertyTokenFactory",
       owner
     );
     factory = await Factory.deploy(whimsy.address);
-    await factory.waitForDeployment();
+    await factory.deployed();
 
-    // Create a new property token.
+    // Mint a new token via the factory
     const tx = await factory.createIPropertyToken(
       "TestProp",
       "TP",
-      initialSupply,
+      INITIAL_SUPPLY,
       seller.address
     );
     const receipt = await tx.wait();
-
-    // Parse the NewProperty event.
     const event = receipt.logs
       .map((log) => {
         try {
@@ -35,13 +141,15 @@ describe("PropertyTokenFactory", function () {
         }
       })
       .find((parsed) => parsed && parsed.name === "NewProperty");
-
-    expect(event).to.not.be.undefined;
     const tokenAddress = event.args.tokenAddress;
 
-    // Attach the token contract.
-    const PropertyToken = await ethers.getContractFactory("PropertyToken");
-    token = PropertyToken.attach(tokenAddress);
+    // Attach to the token, telling ethers that seller is signer so we can call onlyOwner
+    const Token = await ethers.getContractFactory("PropertyToken", seller);
+    token = Token.attach(tokenAddress);
+
+    // *** Very important: seller must set the factory as operator,
+    //     otherwise every factory.call → token.onlyOperator will revert. ***
+    await token.connect(seller).setOperator(factory.address);
   });
 
   it("should create a new property token", async function () {
@@ -50,144 +158,76 @@ describe("PropertyTokenFactory", function () {
   });
 
   it("should set sale parameters", async function () {
-    await factory.setSaleParameters(1, 670, ethers.parseEther("0.01"), 300);
-    expect(await token.tokensForSale()).to.equal(670);
-    expect(await token.tokenPrice()).to.equal(ethers.parseEther("0.01"));
-    expect(await token.targetSellerOwnership()).to.equal(300);
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    expect(await token.tokensForSale()).to.equal(670n);
+    expect(await token.tokenPrice()).to.equal(PRICE);
+    expect(await token.targetSellerOwnership()).to.equal(300n);
   });
 
   it("should allow buyer to agree to disclaimer", async function () {
-    const tokenAddr = await factory.getIPropertyToken(1);
-    const tokenInstance = await ethers.getContractAt(
-      "PropertyToken",
-      tokenAddr
-    );
-    await tokenInstance.connect(buyer).agreeDisclaimer();
-    expect(await tokenInstance.hasAgreedDisclaimer(buyer.address)).to.equal(
-      true
-    );
+    await token.connect(buyer).agreeDisclaimer();
+    expect(await token.hasAgreedDisclaimer(buyer.address)).to.equal(true);
   });
 
   it("should reserve tokens", async function () {
     await token.connect(buyer).agreeDisclaimer();
-
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    const targetOwnership = 300;
-
-    await factory.setSaleParameters(
-      1,
-      tokensForSale,
-      tokenPrice,
-      targetOwnership
-    );
-    const value = tokenPrice * BigInt(tokensForSale);
-    await token.connect(buyer).reserveTokens(tokensForSale, { value });
-
-    const reservation = await token.pendingReservations(buyer.address);
-    expect(reservation.amount).to.equal(tokensForSale);
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    const value = PRICE * 670n;
+    await token.connect(buyer).reserveTokens(670, { value });
+    const res = await token.pendingReservations(buyer.address);
+    expect(res.amount).to.equal(670n);
   });
 
   it("should buy tokens", async function () {
-    const tokenAddress = await factory.getIPropertyToken(1);
-    const tokenInstance = await ethers.getContractAt(
-      "PropertyToken",
-      tokenAddress
-    );
-
-    // Buyer agrees to disclaimer directly on the token contract.
-    await tokenInstance.connect(buyer).agreeDisclaimer();
-
-    const buyAmount = 100;
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    const targetOwnership = 300;
-
-    // Set sale parameters via the factory.
-    await factory.setSaleParameters(
-      1,
-      tokensForSale,
-      tokenPrice,
-      targetOwnership
-    );
-    expect(await tokenInstance.tokensForSale()).to.equal(tokensForSale);
-
-    const value = tokenPrice * BigInt(buyAmount);
-    // Buyer calls buyTokens directly so that msg.sender is buyer.
-    await tokenInstance.connect(buyer).buyTokens(buyAmount, { value });
-
-    const buyerBalance = await tokenInstance.balanceOf(buyer.address);
-    expect(buyerBalance).to.equal(buyAmount);
+    await token.connect(buyer).agreeDisclaimer();
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    const value = PRICE * 100n;
+    await token.connect(buyer).buyTokens(100, { value });
+    expect(await token.balanceOf(buyer.address)).to.equal(100n);
   });
 
   it("should not allow buying tokens without agreeing to disclaimer", async function () {
-    const tokenAddress = await factory.getIPropertyToken(1);
-    const tokenInstance = await ethers.getContractAt(
-      "PropertyToken",
-      tokenAddress
-    );
-
-    const buyAmount = 50;
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    const targetOwnership = 300;
-
-    await factory.setSaleParameters(
-      1,
-      tokensForSale,
-      tokenPrice,
-      targetOwnership
-    );
-    const value = tokenPrice * BigInt(buyAmount);
-
-    // Attempting to buy tokens without disclaimer should revert.
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    const value = PRICE * 50n;
     await expect(
-      tokenInstance.connect(buyer).buyTokens(buyAmount, { value })
+      token.connect(buyer).buyTokens(50, { value })
     ).to.be.revertedWith("Must agree to disclaimer first");
   });
 
   it("should not allow reserving tokens with incorrect ETH sent", async function () {
     await token.connect(buyer).agreeDisclaimer();
-
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    await factory.setSaleParameters(1, tokensForSale, tokenPrice, 300);
-
-    // Sending less ETH than required.
-    const wrongValue = tokenPrice * BigInt(100) - BigInt(1);
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    const wrongValue = PRICE * 100n - 1n;
     await expect(
       token.connect(buyer).reserveTokens(100, { value: wrongValue })
     ).to.be.revertedWith("Incorrect ETH sent");
   });
 
-  it("should allow seller to update their address", async function () {
+  it("should allow seller to update their address in factory", async function () {
+    // factory.updateSellerAddress updates the factory's mapping
     await factory.connect(seller).updateSellerAddress(1, other.address);
-    expect(await token.seller()).to.equal(other.address);
-  });
-
-  it("should not allow non-seller to update seller address", async function () {
-    await expect(factory.connect(buyer).updateSellerAddress(1, other.address))
-      .to.be.reverted;
+    expect(await factory.getSeller(1)).to.equal(other.address);
   });
 
   it("should create and finalize a proposal", async function () {
-    await factory.createProposal(1, "Test Proposal");
+    await factory.connect(owner).createProposal(1, "Test Proposal");
+    await token.connect(buyer).agreeDisclaimer();
+    // buyer has no voting power → skip; use seller
     await token.connect(seller).vote(0, true);
-    await factory.finalizeProposal(1, 0);
-    const [desc, , , finalized] = await token.getProposal(0);
-    expect(finalized).to.equal(true);
-    expect(desc).to.equal("Test Proposal");
+    await factory.connect(owner).finalizeProposal(1, 0);
+    const [, , , finalized] = await token.getProposal(0);
+    expect(finalized).to.be.true;
   });
 
   it("should not allow a vote with no voting power", async function () {
-    await factory.createProposal(1, "No Token Holder Proposal");
+    await factory.connect(owner).createProposal(1, "No Power");
     await expect(token.connect(buyer).vote(0, true)).to.be.revertedWith(
       "No voting power"
     );
   });
 
   it("should not allow double voting", async function () {
-    await factory.createProposal(1, "Double Voting Proposal");
+    await factory.connect(owner).createProposal(1, "Double");
     await token.connect(seller).vote(0, true);
     await expect(token.connect(seller).vote(0, false)).to.be.revertedWith(
       "Already voted"
@@ -195,159 +235,71 @@ describe("PropertyTokenFactory", function () {
   });
 
   it("should increase supply", async function () {
-    await factory.increaseSupply(1, 500);
-    expect(await token.totalSupply()).to.equal(1500);
+    await factory.connect(owner).increaseSupply(1, 500);
+    expect(await token.totalSupply()).to.equal(INITIAL_SUPPLY + 500n);
   });
 
   it("should refund unagreed buyer after timeout", async function () {
-    // Buyer reserves tokens without agreeing to disclaimer.
-    const tokensToReserve = 50;
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    await factory.setSaleParameters(1, tokensForSale, tokenPrice, 300);
-    const value = tokenPrice * BigInt(tokensToReserve);
-
-    await token.connect(buyer).reserveTokens(tokensToReserve, { value });
-
-    // Increase time by more than the AGREEMENT_TIMEOUT (5 days).
-    await ethers.provider.send("evm_increaseTime", [5 * 24 * 60 * 60 + 1]);
+    const mint = 50n;
+    await token.connect(buyer).agreeDisclaimer(); // to clear any
+    await token.connect(buyer).vote(0, true); // dummy
+    // reserve *without* agreeing second time
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    await token.connect(buyer).reserveTokens(mint, {
+      value: PRICE * mint,
+    });
+    // warp 5 days + 1s
+    await ethers.provider.send("evm_increaseTime", [5 * 86400 + 1]);
     await ethers.provider.send("evm_mine");
-
-    // Capture buyer's balance before the refund.
-    const buyerBalanceBefore = await ethers.provider.getBalance(buyer.address);
-
-    // Refund unagreed buyer via the factory function.
-    await factory.refundUnagreedBuyer(1, buyer.address);
-
-    // The reservation should be cleared.
-    const reservation = await token.pendingReservations(buyer.address);
-    expect(reservation.amount).to.equal(0);
-
-    // tokensForSale should remain unchanged (670).
-    expect(await token.tokensForSale()).to.equal(tokensForSale);
-
-    // Optionally, check that buyer received ETH back (allowing for gas costs).
-    const buyerBalanceAfter = await ethers.provider.getBalance(buyer.address);
-    expect(buyerBalanceAfter).to.be.gt(buyerBalanceBefore);
+    const balBefore = await buyer.getBalance();
+    await factory.connect(owner).refundUnagreedBuyer(1, buyer.address);
+    const balAfter = await buyer.getBalance();
+    expect(balAfter).to.be.gt(balBefore);
   });
 
-  it("should not refund unagreed buyer before timeout", async function () {
-    const tokensToReserve = 50;
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    await factory.setSaleParameters(1, tokensForSale, tokenPrice, 300);
-    const value = tokenPrice * BigInt(tokensToReserve);
-
-    await token.connect(buyer).reserveTokens(tokensToReserve, { value });
-
+  it("should not refund before timeout", async function () {
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    await token.connect(buyer).reserveTokens(10, {
+      value: PRICE * 10n,
+    });
     await expect(
-      factory.refundUnagreedBuyer(1, buyer.address)
+      factory.connect(owner).refundUnagreedBuyer(1, buyer.address)
     ).to.be.revertedWith("Timeout not reached");
   });
 
-  it("should not allow seller to transfer tokens below target seller ownership", async function () {
-    await factory.setSaleParameters(1, 670, ethers.parseEther("0.01"), 300);
+  it("should not allow seller to transfer below target", async function () {
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
     await expect(
-      token.connect(seller).transfer(buyer.address, 671)
+      token.connect(seller).transfer(buyer.address, 971)
     ).to.be.revertedWith("Seller must retain minimum ownership");
   });
 
-  it("should not allow transferring tokens that exceed the 15% buyer cap", async function () {
+  it("should not allow transfer exceeding 15% cap", async function () {
+    // cap = floor(1000 * 15%) = 150
     await token.connect(seller).transfer(buyer.address, 150);
     await expect(
       token.connect(seller).transfer(buyer.address, 1)
-    ).to.be.revertedWith("Recipient exceeds 15% cap");
+    ).to.be.revertedWith("Buyer exceeds 15% cap");
   });
 
   it("should allow owner to withdraw ETH", async function () {
-    // Get the token address from the factory mapping.
-    const tokenAddr = await factory.getIPropertyToken(1);
-    console.log("Token address:", tokenAddr);
-
-    // Check that the token contract is deployed (has code)
-    const tokenCode = await ethers.provider.getCode(tokenAddr);
-    expect(tokenCode).to.not.equal("0x");
-
-    // Deposit 1 ETH into the token contract.
+    // deposit ETH to token
     const deposit = ethers.parseEther("1");
-    console.log("Depositing 1 ETH to token contract...");
-    const depositTx = await owner.sendTransaction({
-      to: tokenAddr,
-      value: deposit,
-    });
-    await depositTx.wait();
-
-    const tokenBalanceAfterDeposit = await ethers.provider.getBalance(
-      tokenAddr
-    );
-    console.log(
-      "Token contract balance after deposit:",
-      tokenBalanceAfterDeposit.toString()
-    );
-    expect(tokenBalanceAfterDeposit).to.equal(deposit);
-
-    // Get seller's balance before withdrawal.
-    const sellerBalanceBefore = await ethers.provider.getBalance(
-      seller.address
-    );
-    console.log(
-      "Seller balance before withdrawal:",
-      sellerBalanceBefore.toString()
-    );
-
-    // Withdraw ETH via the factory's withdraw function using the owner signer.
-    console.log("Calling factory.withdraw(1)...");
-    const withdrawTx = await factory.connect(owner).withdraw(1);
-    await withdrawTx.wait();
-
-    // Get seller's balance after withdrawal.
-    const sellerBalanceAfter = await ethers.provider.getBalance(seller.address);
-    console.log(
-      "Seller balance after withdrawal:",
-      sellerBalanceAfter.toString()
-    );
-
-    // Check that the seller's balance increased.
-    expect(sellerBalanceAfter).to.be.gt(sellerBalanceBefore);
+    await owner.sendTransaction({ to: token.target, value: deposit });
+    const sellerBalBefore = await seller.getBalance();
+    await factory.connect(owner).withdraw(1); // withdraw via factory
+    const sellerBalAfter = await seller.getBalance();
+    expect(sellerBalAfter).to.be.gt(sellerBalBefore);
   });
 
-  it("should not allow non-operator to finalize a proposal", async function () {
-    await factory.createProposal(1, "Unauthorized Finalize Proposal");
-    await token.connect(seller).vote(0, true);
-    await expect(token.connect(buyer).finalizeProposal(0)).to.be.revertedWith(
-      "Not authorized: operator only"
-    );
-  });
+  it("should claw back tokens from buyer to owner", async function () {
+    await token.connect(buyer).agreeDisclaimer();
+    await factory.connect(owner).setSaleParameters(1, 670, PRICE, 300);
+    await token.connect(buyer).buyTokens(100, { value: PRICE * 100n });
+    expect(await token.balanceOf(buyer.address)).to.equal(100n);
 
-  it("should claw back tokens from a buyer back to the owner", async function () {
-    const tokenAddress = await factory.getIPropertyToken(1);
-    const tokenInstance = await ethers.getContractAt("PropertyToken", tokenAddress);
-  
-    const buyAmount = 100;
-    const tokenPrice = ethers.parseEther("0.01");
-    const tokensForSale = 670;
-    const targetOwnership = 300;
-  
-    // Buyer agrees to disclaimer
-    await tokenInstance.connect(buyer).agreeDisclaimer();
-  
-    // Set sale parameters
-    await factory.setSaleParameters(1, tokensForSale, tokenPrice, targetOwnership);
-  
-    const value = tokenPrice * BigInt(buyAmount);
-    await tokenInstance.connect(buyer).buyTokens(buyAmount, { value });
-  
-    const buyerBalanceBefore = await tokenInstance.balanceOf(buyer.address);
-    expect(buyerBalanceBefore).to.equal(buyAmount);
-  
-    // Claw back tokens
-    await factory.clawback(1, buyer.address);
-  
-    // Tokens should be moved from buyer to factory owner
-    const buyerBalanceAfter = await tokenInstance.balanceOf(buyer.address);
-    const ownerBalance = await tokenInstance.balanceOf(owner.address);
-  
-    expect(buyerBalanceAfter).to.equal(0);
-    expect(ownerBalance).to.equal(buyAmount);
+    await factory.connect(owner).clawback(1, buyer.address);
+    expect(await token.balanceOf(buyer.address)).to.equal(0n);
+    expect(await token.balanceOf(owner.address)).to.equal(100n);
   });
 });

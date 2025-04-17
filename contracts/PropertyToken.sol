@@ -3,8 +3,10 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/Pausable.sol";
 
-contract PropertyToken is ERC20, Ownable {
+contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     address public seller;
     address public operator;
 
@@ -14,8 +16,17 @@ contract PropertyToken is ERC20, Ownable {
     uint256 public tokensForSale;
     uint256 public targetSellerOwnership;
     uint256 public totalRaised;
+    uint256 public totalReserved;
+    uint256 public saleSupplySnapshot;
 
-    uint256 public constant MAX_BUYER_PERCENT = 15;
+    uint8 public constant PERCENT_BASE = 100;
+    uint8 public constant WHIMSY_ALLOCATION_PERCENT = 3;
+    uint8 public constant SELLER_ALLOCATION_PERCENT =
+        PERCENT_BASE - WHIMSY_ALLOCATION_PERCENT; 
+    uint8 public constant MIN_SELLER_PERCENT = 10;
+    uint8 public constant MAX_SELLER_PERCENT = 30;
+    uint8 public constant MAX_BUYER_PERCENT = 15;
+
     uint256 public constant AGREEMENT_TIMEOUT = 5 days;
 
     struct Reservation {
@@ -64,24 +75,29 @@ contract PropertyToken is ERC20, Ownable {
         uint256 initialSupply_,
         address seller_,
         address whimsyAddress
-    ) ERC20(name_, symbol_) Ownable(msg.sender) {
-        require(seller_ != address(0), "Invalid seller address");
-        require(whimsyAddress != address(0), "Invalid whimsy address");
+    ) ERC20(name_, symbol_) Ownable(seller_) {
+        require(seller_ != address(0), "Invalid seller");
+        require(whimsyAddress != address(0), "Invalid whimsy");
 
-        seller = seller_;
+        // Calculate by percent constants instead of “97” and “3” inline:
+        uint256 whimsyAllocation = (initialSupply_ *
+            WHIMSY_ALLOCATION_PERCENT) / PERCENT_BASE;
+        uint256 sellerAllocation = (initialSupply_ *
+            SELLER_ALLOCATION_PERCENT) / PERCENT_BASE;
 
-        uint256 whimsyAllocation = (initialSupply_ * 3) / 100;
-        uint256 sellerAllocation = initialSupply_ - whimsyAllocation;
-
-        // Mint 97% directly to seller
         _mint(seller_, sellerAllocation);
-
-        // Mint 3% directly to Whimsy
         _mint(whimsyAddress, whimsyAllocation);
     }
 
-    // ===== Admin Functions =====
+    function pause() external onlyOwner {
+        _pause();
+    }
 
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    // ===== Admin Functions =====
     function setOperator(address newOperator) external onlyOwner {
         require(newOperator != address(0), "Invalid operator address");
         emit OperatorUpdated(operator, newOperator);
@@ -100,11 +116,12 @@ contract PropertyToken is ERC20, Ownable {
     }
 
     function increaseSupply(uint256 amount) external onlyOwner {
+        require(tokensForSale == 0, "Can't mint during active sale");
         _mint(seller, amount);
         emit SupplyIncreased(amount);
     }
 
-    function withdraw() external {
+    function withdraw() external nonReentrant whenNotPaused {
         require(
             msg.sender == owner() || msg.sender == operator,
             "Not authorized"
@@ -124,11 +141,24 @@ contract PropertyToken is ERC20, Ownable {
         uint256 _tokensForSale,
         uint256 _tokenPrice,
         uint256 _targetSellerOwnership
-    ) external onlyOperator {
-        uint256 total = totalSupply();
+    ) external onlyOperator whenNotPaused {
+        require(_tokenPrice > 0, "Token price must be > 0");
 
-        require(_targetSellerOwnership >= (total * 10) / 100, "Target < 10%");
-        require(_targetSellerOwnership <= (total * 30) / 100, "Target > 30%");
+        uint256 currentTotal = totalSupply();
+
+        // snapshot here
+        saleSupplySnapshot = currentTotal;
+
+        require(
+            _targetSellerOwnership >=
+                (currentTotal * MIN_SELLER_PERCENT) / PERCENT_BASE,
+            "Target >= 10%"
+        );
+        require(
+            _targetSellerOwnership <=
+                (currentTotal * MAX_SELLER_PERCENT) / PERCENT_BASE,
+            "Target <= 30%"
+        );
         require(balanceOf(seller) >= _tokensForSale, "Seller balance low");
         require(
             balanceOf(seller) - _tokensForSale == _targetSellerOwnership,
@@ -151,21 +181,35 @@ contract PropertyToken is ERC20, Ownable {
         emit DisclaimerAgreed(msg.sender);
     }
 
-    function reserveTokens(uint256 amount) external payable {
+    function reserveTokens(
+        uint256 amount
+    ) external payable whenNotPaused nonReentrant {
         require(amount > 0, "Amount must be > 0");
         require(
             pendingReservations[msg.sender].amount == 0,
             "Reservation exists"
         );
+        // make sure we don't over‑reserve
+        require(
+            amount <= tokensForSale - totalReserved,
+            "Not enough tokens left"
+        );
+
+        // must send correct ETH
         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
 
+        // record reservation
         pendingReservations[msg.sender] = Reservation({
             amount: amount,
             timestamp: block.timestamp
         });
+        totalReserved += amount;
     }
 
-    function refundUnagreedBuyer(address buyer) external onlyOperator {
+    function refundUnagreedBuyer(
+        address buyer
+    ) external onlyOperator whenNotPaused nonReentrant {
+        require(buyer != address(0), "refundUnagreedBuyer: zero address");
         Reservation memory res = pendingReservations[buyer];
         require(res.amount > 0, "No reservation");
         require(!hasAgreedDisclaimer[buyer], "Buyer already agreed");
@@ -174,9 +218,11 @@ contract PropertyToken is ERC20, Ownable {
             "Timeout not reached"
         );
 
-        // Do not adjust tokensForSale – the reservation did not reduce it.
+        // free up the held tokens
+        totalReserved -= res.amount;
         delete pendingReservations[buyer];
 
+        // send ETH back
         (bool success, ) = payable(buyer).call{value: res.amount * tokenPrice}(
             ""
         );
@@ -185,32 +231,42 @@ contract PropertyToken is ERC20, Ownable {
         emit RefundIssued(buyer, res.amount);
     }
 
-    function buyTokens(uint256 amount) external payable {
+    function buyTokens(
+        uint256 amount
+    ) external payable whenNotPaused nonReentrant {
         require(
             hasAgreedDisclaimer[msg.sender],
             "Must agree to disclaimer first"
         );
         require(amount > 0, "Amount must be > 0");
-        require(amount <= tokensForSale, "Not enough tokens for sale");
-        require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
 
-        require(
-            balanceOf(msg.sender) + amount <=
-                (totalSupply() * MAX_BUYER_PERCENT) / 100,
-            "Buyer exceeds 15% cap"
-        );
-        require(
-            balanceOf(seller) - amount >= targetSellerOwnership,
-            "Seller would go below target"
-        );
+        Reservation memory res = pendingReservations[msg.sender];
 
-        tokensForSale -= amount;
-        totalRaised += msg.value;
+        if (res.amount > 0) {
+            // === buying via an existing reservation ===
+            require(amount == res.amount, "Must buy reserved amount");
+            require(msg.value == 0, "No ETH needed: already reserved");
 
+            totalReserved -= amount;
+            delete pendingReservations[msg.sender];
+
+            tokensForSale -= amount;
+
+            totalRaised += amount * tokenPrice;
+        } else {
+            // === direct purchase ===
+            require(
+                amount <= tokensForSale - totalReserved,
+                "Not enough tokens"
+            );
+            require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
+
+            tokensForSale -= amount;
+            totalRaised += msg.value;
+        }
+
+        // transfer the tokens
         _transfer(seller, msg.sender, amount);
-
-        delete pendingReservations[msg.sender];
-
         emit TokensPurchased(msg.sender, amount);
     }
 
@@ -224,7 +280,9 @@ contract PropertyToken is ERC20, Ownable {
         address from,
         address to,
         uint256 amount
-    ) external onlyOperator {
+    ) external onlyOperator whenNotPaused {
+        require(from != address(0), "operatorTransfer: from zero address");
+        require(to != address(0), "operatorTransfer: to zero address");
         _transfer(from, to, amount);
     }
 
@@ -243,23 +301,30 @@ contract PropertyToken is ERC20, Ownable {
         address to,
         uint256 amount
     ) internal view {
-        if (from == address(0) || to == address(0)) return;
-        require(transfersEnabled, "Transfers are disabled");
+        // Allow minting/burning or active transfers
+        require(
+            transfersEnabled || from == address(0) || to == address(0),
+            "Transfers are disabled"
+        );
 
-        if (from == seller) {
-            uint256 afterBalance = balanceOf(seller) - amount;
-            require(
-                afterBalance >= targetSellerOwnership,
-                "Seller must retain minimum ownership"
-            );
-        }
-
-        if (to != seller) {
-            require(
-                balanceOf(to) + amount <=
-                    (totalSupply() * MAX_BUYER_PERCENT) / 100,
-                "Recipient exceeds 15% cap"
-            );
+        // If this is a normal transfer (not mint or burn), enforce caps
+        if (from != address(0) && to != address(0)) {
+            // Seller must retain the target floor
+            if (from == seller) {
+                uint256 afterBalance = balanceOf(seller) - amount;
+                require(
+                    afterBalance >= targetSellerOwnership,
+                    "Seller must retain minimum ownership"
+                );
+            }
+            // No buyer may exceed the 15% cap
+            if (to != seller) {
+                require(
+                    balanceOf(to)  + amount <=
+                        (saleSupplySnapshot * MAX_BUYER_PERCENT) / PERCENT_BASE,
+                    "Buyer exceeds 15% cap"
+                );
+            }
         }
     }
 
