@@ -6,9 +6,12 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 
+import "hardhat/console.sol";
+
 contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     address public seller;
     address public operator;
+    address public factory;
 
     bool public transfersEnabled = true;
 
@@ -22,7 +25,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     uint8 public constant PERCENT_BASE = 100;
     uint8 public constant WHIMSY_ALLOCATION_PERCENT = 3;
     uint8 public constant SELLER_ALLOCATION_PERCENT =
-        PERCENT_BASE - WHIMSY_ALLOCATION_PERCENT; 
+        PERCENT_BASE - WHIMSY_ALLOCATION_PERCENT;
     uint8 public constant MIN_SELLER_PERCENT = 10;
     uint8 public constant MAX_SELLER_PERCENT = 30;
     uint8 public constant MAX_BUYER_PERCENT = 15;
@@ -69,6 +72,11 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         _;
     }
 
+    modifier onlyFactory() {
+        require(msg.sender == factory, "Only factory");
+        _;
+    }
+
     constructor(
         string memory name_,
         string memory symbol_,
@@ -79,6 +87,9 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     ) ERC20(name_, symbol_) Ownable(owner_) {
         require(seller_ != address(0), "Invalid seller");
         require(whimsyAddress != address(0), "Invalid whimsy");
+
+        seller = seller_;
+        factory = owner_;
 
         // Calculate by percent constants instead of “97” and “3” inline:
         uint256 whimsyAllocation = (initialSupply_ *
@@ -103,6 +114,11 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(newOperator != address(0), "Invalid operator address");
         emit OperatorUpdated(operator, newOperator);
         operator = newOperator;
+    }
+
+    function setFactory(address _factory) external onlyOwner {
+        require(factory == address(0), "Factory already set");
+        factory = _factory;
     }
 
     function toggleTransfers(bool enabled) external onlyOwner {
@@ -160,6 +176,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
                 (currentTotal * MAX_SELLER_PERCENT) / PERCENT_BASE,
             "Target <= 30%"
         );
+
         require(balanceOf(seller) >= _tokensForSale, "Seller balance low");
         require(
             balanceOf(seller) - _tokensForSale == _targetSellerOwnership,
@@ -177,19 +194,48 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         );
     }
 
-    function agreeDisclaimer() external {
-        hasAgreedDisclaimer[msg.sender] = true;
-        emit DisclaimerAgreed(msg.sender);
+    // function agreeDisclaimer() external {
+    //     hasAgreedDisclaimer[msg.sender] = true;
+    //     emit DisclaimerAgreed(msg.sender);
+    // }
+
+    function agreeDisclaimerFor(address buyer) external onlyFactory {
+        hasAgreedDisclaimer[buyer] = true;
+        emit DisclaimerAgreed(buyer);
     }
 
-    function reserveTokens(
+    // function reserveTokens(
+    //     uint256 amount
+    // ) external payable whenNotPaused nonReentrant {
+    //     require(amount > 0, "Amount must be > 0");
+    //     require(
+    //         pendingReservations[msg.sender].amount == 0,
+    //         "Reservation exists"
+    //     );
+    //     // make sure we don't over‑reserve
+    //     require(
+    //         amount <= tokensForSale - totalReserved,
+    //         "Not enough tokens left"
+    //     );
+
+    //     // must send correct ETH
+    //     require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
+
+    //     // record reservation
+    //     pendingReservations[msg.sender] = Reservation({
+    //         amount: amount,
+    //         timestamp: block.timestamp
+    //     });
+    //     totalReserved += amount;
+    // }
+
+    function reserveTokensFor(
+        address buyer,
         uint256 amount
-    ) external payable whenNotPaused nonReentrant {
+    ) external payable onlyFactory {
+        require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
         require(amount > 0, "Amount must be > 0");
-        require(
-            pendingReservations[msg.sender].amount == 0,
-            "Reservation exists"
-        );
+        require(pendingReservations[buyer].amount == 0, "Reservation exists");
         // make sure we don't over‑reserve
         require(
             amount <= tokensForSale - totalReserved,
@@ -200,7 +246,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
 
         // record reservation
-        pendingReservations[msg.sender] = Reservation({
+        pendingReservations[buyer] = Reservation({
             amount: amount,
             timestamp: block.timestamp
         });
@@ -232,43 +278,72 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         emit RefundIssued(buyer, res.amount);
     }
 
-    function buyTokens(
+    // function buyTokens(
+    //     uint256 amount
+    // ) external payable whenNotPaused nonReentrant {
+    //     require(
+    //         hasAgreedDisclaimer[msg.sender],
+    //         "Must agree to disclaimer first"
+    //     );
+    //     require(amount > 0, "Amount must be > 0");
+
+    //     Reservation memory res = pendingReservations[msg.sender];
+
+    //     if (res.amount > 0) {
+    //         // === buying via an existing reservation ===
+    //         require(amount == res.amount, "Must buy reserved amount");
+    //         require(msg.value == 0, "No ETH needed: already reserved");
+
+    //         totalReserved -= amount;
+    //         delete pendingReservations[msg.sender];
+
+    //         tokensForSale -= amount;
+
+    //         totalRaised += amount * tokenPrice;
+    //     } else {
+    //         // === direct purchase ===
+    //         require(
+    //             amount <= tokensForSale - totalReserved,
+    //             "Not enough tokens"
+    //         );
+    //         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
+
+    //         tokensForSale -= amount;
+    //         totalRaised += msg.value;
+    //     }
+
+    //     // transfer the tokens
+    //     _transfer(seller, msg.sender, amount);
+    //     emit TokensPurchased(msg.sender, amount);
+    // }
+
+    function buyTokensFor(
+        address buyer,
         uint256 amount
-    ) external payable whenNotPaused nonReentrant {
-        require(
-            hasAgreedDisclaimer[msg.sender],
-            "Must agree to disclaimer first"
-        );
+    ) external payable whenNotPaused nonReentrant onlyFactory {
+        require(hasAgreedDisclaimer[buyer], "Must agree to disclaimer first");
         require(amount > 0, "Amount must be > 0");
 
-        Reservation memory res = pendingReservations[msg.sender];
-
+        Reservation memory res = pendingReservations[buyer];
         if (res.amount > 0) {
-            // === buying via an existing reservation ===
             require(amount == res.amount, "Must buy reserved amount");
-            require(msg.value == 0, "No ETH needed: already reserved");
+            require(msg.value == 0, "No extra ETH");
 
             totalReserved -= amount;
-            delete pendingReservations[msg.sender];
+            delete pendingReservations[buyer];
 
             tokensForSale -= amount;
-
             totalRaised += amount * tokenPrice;
         } else {
-            // === direct purchase ===
-            require(
-                amount <= tokensForSale - totalReserved,
-                "Not enough tokens"
-            );
+            require(amount <= tokensForSale - totalReserved, "Not enough left");
             require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
 
             tokensForSale -= amount;
             totalRaised += msg.value;
         }
 
-        // transfer the tokens
-        _transfer(seller, msg.sender, amount);
-        emit TokensPurchased(msg.sender, amount);
+        _transfer(seller, buyer, amount);
+        emit TokensPurchased(buyer, amount);
     }
 
     function getPostMoneyValuation(
@@ -320,9 +395,12 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             }
             // No buyer may exceed the 15% cap
             if (to != seller) {
+                uint256 snapshot = saleSupplySnapshot == 0
+                    ? totalSupply()
+                    : saleSupplySnapshot;
                 require(
-                    balanceOf(to)  + amount <=
-                        (saleSupplySnapshot * MAX_BUYER_PERCENT) / PERCENT_BASE,
+                    balanceOf(to) + amount <=
+                        (snapshot * MAX_BUYER_PERCENT) / PERCENT_BASE,
                     "Buyer exceeds 15% cap"
                 );
             }
@@ -347,12 +425,34 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         emit ProposalCreated(_proposals.length - 1, description);
     }
 
-    function vote(uint256 proposalId, bool support) external {
+    // function vote(uint256 proposalId, bool support) external {
+    //     Proposal storage p = _proposals[proposalId];
+    //     require(!p.finalized, "Proposal finalized");
+    //     require(!p.hasVoted[msg.sender], "Already voted");
+
+    //     uint256 weight = balanceOf(msg.sender);
+    //     require(weight > 0, "No voting power");
+
+    //     if (support) {
+    //         p.yesVotes += weight;
+    //     } else {
+    //         p.noVotes += weight;
+    //     }
+
+    //     p.hasVoted[msg.sender] = true;
+    //     emit Voted(proposalId, msg.sender, support, weight);
+    // }
+
+    function voteFor(
+        address voter,
+        uint256 proposalId,
+        bool support
+    ) external onlyOperator {
         Proposal storage p = _proposals[proposalId];
         require(!p.finalized, "Proposal finalized");
-        require(!p.hasVoted[msg.sender], "Already voted");
+        require(!p.hasVoted[voter], "Already voted");
 
-        uint256 weight = balanceOf(msg.sender);
+        uint256 weight = balanceOf(voter);
         require(weight > 0, "No voting power");
 
         if (support) {
@@ -361,8 +461,8 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             p.noVotes += weight;
         }
 
-        p.hasVoted[msg.sender] = true;
-        emit Voted(proposalId, msg.sender, support, weight);
+        p.hasVoted[voter] = true;
+        emit Voted(proposalId, voter, support, weight);
     }
 
     function finalizeProposal(uint256 proposalId) external onlyOperator {

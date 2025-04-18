@@ -136,25 +136,27 @@ contract PropertyTokenFactory is Ownable, Pausable {
         uint256 propertyId,
         uint256 amount
     ) external payable whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).buyTokens{
+        IPropertyToken(properties[propertyId].token).buyTokensFor{
             value: msg.value
-        }(amount);
+        }(msg.sender, amount);
         emit TokensPurchased(propertyId, msg.sender, amount);
     }
 
     function agreeDisclaimer(
         uint256 propertyId
     ) external whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).agreeDisclaimer();
+        IPropertyToken(properties[propertyId].token).agreeDisclaimerFor(
+            msg.sender
+        );
     }
 
     function reserveTokens(
         uint256 propertyId,
         uint256 amount
     ) external payable whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).reserveTokens{
+        IPropertyToken(properties[propertyId].token).reserveTokensFor{
             value: msg.value
-        }(amount);
+        }(msg.sender, amount);
     }
 
     function refundUnagreedBuyer(
@@ -276,7 +278,11 @@ contract PropertyTokenFactory is Ownable, Pausable {
         uint256 proposalId,
         bool support
     ) external validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).vote(proposalId, support);
+        IPropertyToken(properties[propertyId].token).voteFor(
+            msg.sender,
+            proposalId,
+            support
+        );
         uint256 w = IPropertyToken(properties[propertyId].token).balanceOf(
             msg.sender
         );
@@ -317,5 +323,26 @@ contract PropertyTokenFactory is Ownable, Pausable {
         uint256 propertyId
     ) external view validProperty(propertyId) returns (address) {
         return properties[propertyId].seller;
+    }
+
+    function proposalsLength(
+        uint256 propertyId
+    ) external view validProperty(propertyId) returns (uint256) {
+        return IPropertyToken(properties[propertyId].token).proposalsLength();
+    }
+
+    function getProposal(
+        uint256 propertyId,
+        uint256 proposalId
+    )
+        external
+        view
+        validProperty(propertyId)
+        returns (string memory desc, uint256 yes, uint256 no, bool finalized)
+    {
+        return
+            IPropertyToken(properties[propertyId].token).getProposal(
+                proposalId
+            );
     }
 }
