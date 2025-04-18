@@ -74,8 +74,9 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         string memory symbol_,
         uint256 initialSupply_,
         address seller_,
-        address whimsyAddress
-    ) ERC20(name_, symbol_) Ownable(seller_) {
+        address whimsyAddress,
+        address owner_
+    ) ERC20(name_, symbol_) Ownable(owner_) {
         require(seller_ != address(0), "Invalid seller");
         require(whimsyAddress != address(0), "Invalid whimsy");
 

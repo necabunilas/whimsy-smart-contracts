@@ -3,7 +3,6 @@ pragma solidity ^0.8.20;
 
 interface IPropertyToken {
     // --- Sale ---
-    function withdraw() external;
     function setSaleParameters(
         uint256 tokensForSale,
         uint256 tokenPrice,
@@ -13,8 +12,12 @@ interface IPropertyToken {
     function operatorTransfer(address from, address to, uint256 amount) external;
     function increaseSupply(uint256 additionalTokens) external;
     function updateSellerAddress(address newSeller) external;
-    function setOperator(address newOperator) external;
     function getPostMoneyValuation(uint256 preMoneyValuation) external view returns (uint256);
+    function pause() external;
+    function unpause() external;
+    function toggleTransfers(bool enabled) external;
+    function setOperator(address newOperator) external;
+    function withdraw() external;
 
     // --- Disclaimer / Reservation ---
     function agreeDisclaimer() external;
@@ -35,4 +38,7 @@ interface IPropertyToken {
 
     // --- Voting Power ---
     function balanceOf(address account) external view returns (uint256);
+
+    function owner() external view returns (address);
+    function transferOwnership(address newOwner) external;
 }
