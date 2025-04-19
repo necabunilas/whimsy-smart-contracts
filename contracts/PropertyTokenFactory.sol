@@ -9,340 +9,180 @@ import "./PropertyToken.sol";
 error Unauthorized();
 
 contract PropertyTokenFactory is Ownable, Pausable {
-    struct Property {
-        address token;
-        address seller;
-    }
-
+    struct Property { address token; address seller; }
     mapping(uint256 => Property) public properties;
     uint256 public propertyCount;
     address public immutable whimsy;
 
     event NewProperty(uint256 indexed propertyId, address tokenAddress);
-    event SaleParametersSet(
-        uint256 indexed propertyId,
-        uint256 tokensForSale,
-        uint256 price,
-        uint256 sellerOwnership
-    );
-    event TokensPurchased(
-        uint256 indexed propertyId,
-        address buyer,
-        uint256 amount
-    );
     event SellerUpdated(uint256 indexed propertyId, address newSeller);
-    event SupplyIncreased(uint256 indexed propertyId, uint256 newAmount);
-    event ProposalCreated(
-        uint256 indexed propertyId,
-        uint256 proposalId,
-        string description
-    );
-    event Voted(
-        uint256 indexed propertyId,
-        uint256 proposalId,
-        address voter,
-        bool support,
-        uint256 weight
-    );
-    event ProposalFinalized(
-        uint256 indexed propertyId,
-        uint256 proposalId,
-        bool passed
-    );
-    event Clawback(
-        uint256 indexed propertyId,
-        address indexed tokenOwner,
-        uint256 amount
-    );
-
-    event TokenOwnershipTransferred(
-        uint256 indexed propertyId,
-        address indexed previousOwner,
-        address indexed newOwner
-    );
+    event Clawback(uint256 indexed propertyId, address indexed tokenOwner, uint256 amount);
+    event TokenOwnershipTransferred(uint256 indexed propertyId, address indexed previousOwner, address indexed newOwner);
 
     constructor(address whimsyAddress) Ownable(msg.sender) {
         require(whimsyAddress != address(0), "Factory: zero whimsy");
         whimsy = whimsyAddress;
     }
 
-    modifier validProperty(uint256 propertyId) {
-        require(
-            propertyId > 0 && propertyId <= propertyCount,
-            "Factory: bad id"
-        );
-        require(
-            properties[propertyId].token != address(0),
-            "Factory: no token"
-        );
+    modifier validProperty(uint256 pid) {
+        require(pid > 0 && pid <= propertyCount, "Factory: bad id");
         _;
     }
 
-    /// @notice Pause all sale‐related actions
-    function pause() external onlyOwner {
-        _pause();
+    /// @dev helper to reduce bytecode
+    function _t(uint256 pid) internal view returns (IPropertyToken) {
+        return IPropertyToken(properties[pid].token);
     }
 
-    /// @notice Resume all sale‐related actions
-    function unpause() external onlyOwner {
-        _unpause();
-    }
-
-    // ========= Token Creation ==========
     function createIPropertyToken(
         string memory name,
         string memory symbol,
-        uint256 initialSupply,
-        address seller
-    ) external onlyOwner returns (address) {
-        require(seller != address(0), "Factory: zero seller");
-        PropertyToken tok = new PropertyToken(
-            name,
-            symbol,
-            initialSupply,
-            seller,
-            whimsy,
-            address(this)
-        );
-        tok.setOperator(address(this));
-
-        uint256 id = ++propertyCount;
-        properties[id] = Property({token: address(tok), seller: seller});
-        emit NewProperty(id, address(tok));
-        return address(tok);
+        uint256   initialSupply,
+        address   seller_
+    ) external onlyOwner returns (address tok) {
+        require(seller_ != address(0), "Factory: zero seller");
+        tok = address(new PropertyToken(
+            name, symbol, initialSupply, seller_, whimsy, address(this)
+        ));
+        IPropertyToken(tok).setOperator(address(this));
+        properties[++propertyCount] = Property(tok, seller_);
+        emit NewProperty(propertyCount, tok);
     }
 
-    // ========= Sale Management ==========
     function setSaleParameters(
-        uint256 propertyId,
-        uint256 tokensForSale,
-        uint256 tokenPrice,
-        uint256 sellerTargetOwnership
-    ) external onlyOwner whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).setSaleParameters(
-            tokensForSale,
-            tokenPrice,
-            sellerTargetOwnership
-        );
-        emit SaleParametersSet(
-            propertyId,
-            tokensForSale,
-            tokenPrice,
-            sellerTargetOwnership
-        );
+        uint256 pid,
+        uint256 forSale,
+        uint256 price,
+        uint256 target
+    ) external onlyOwner whenNotPaused validProperty(pid) {
+        _t(pid).setSaleParameters(forSale, price, target);
+        // token itself emits SaleParametersUpdated
     }
 
-    function buyTokens(
-        uint256 propertyId,
-        uint256 amount
-    ) external payable whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).buyTokensFor{
-            value: msg.value
-        }(msg.sender, amount);
-        emit TokensPurchased(propertyId, msg.sender, amount);
-    }
-
-    function agreeDisclaimer(
-        uint256 propertyId
-    ) external whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).agreeDisclaimerFor(
-            msg.sender
-        );
-    }
-
-    function reserveTokens(
-        uint256 propertyId,
-        uint256 amount
-    ) external payable whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).reserveTokensFor{
-            value: msg.value
-        }(msg.sender, amount);
-    }
-
-    function refundUnagreedBuyer(
-        uint256 propertyId,
-        address buyer
-    ) external onlyOwner whenNotPaused validProperty(propertyId) {
-        require(buyer != address(0), "Factory: zero buyer");
-        IPropertyToken(properties[propertyId].token).refundUnagreedBuyer(buyer);
-    }
-
-    function increaseSupply(
-        uint256 propertyId,
-        uint256 amount
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).increaseSupply(amount);
-        emit SupplyIncreased(propertyId, amount);
-    }
-
-    function updateSellerAddress(
-        uint256 propertyId,
-        address newSeller
-    ) external validProperty(propertyId) {
-        require(newSeller != address(0), "Factory: zero newSeller");
-        Property storage prop = properties[propertyId];
-        if (msg.sender != prop.seller && msg.sender != whimsy)
-            revert Unauthorized();
-
-        prop.seller = newSeller;
-        IPropertyToken(prop.token).updateSellerAddress(newSeller);
-        emit SellerUpdated(propertyId, newSeller);
-    }
-
-    function clawback(
-        uint256 propertyId,
-        address tokenOwner
-    ) external onlyOwner validProperty(propertyId) {
-        require(tokenOwner != address(0), "Factory: zero owner");
-        IPropertyToken tok = IPropertyToken(properties[propertyId].token);
-        uint256 bal = tok.balanceOf(tokenOwner);
-        require(bal > 0, "Factory: no tokens");
-
-        tok.operatorTransfer(tokenOwner, owner(), bal);
-        emit Clawback(propertyId, tokenOwner, bal);
-    }
-
-    function pauseToken(
-        uint256 propertyId
-    ) external onlyOwner whenNotPaused validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).pause();
-    }
-
-    function unpauseToken(
-        uint256 propertyId
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).unpause();
-    }
-
-    function toggleTokenTransfers(
-        uint256 propertyId,
-        bool enabled
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).toggleTransfers(enabled);
-    }
-
-    function setTokenOperator(
-        uint256 propertyId,
-        address newOperator
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).setOperator(newOperator);
-    }
-
-    function mintMoreSupply(
-        uint256 propertyId,
-        uint256 amount
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).increaseSupply(amount);
-    }
-
-    function withdrawETHFromToken(
-        uint256 propertyId
-    ) external onlyOwner validProperty(propertyId) {
-        // unwrap whatever ETH the token has back to the seller
-        IPropertyToken(properties[propertyId].token).withdraw();
-    }
-
-    function transferTokenOwnership(
-        uint256 propertyId,
-        address newOwner
-    ) external onlyOwner validProperty(propertyId) {
-        require(newOwner != address(0), "Factory: zero newOwner");
-
-        // Grab the token
-        IPropertyToken tok = IPropertyToken(properties[propertyId].token);
-
-        // Read its current owner
-        address prev = tok.owner();
-
-        // Perform the Ownership transfer
-        tok.transferOwnership(newOwner);
-
-        emit TokenOwnershipTransferred(propertyId, prev, newOwner);
-    }
-
-    // ========= Governance ==========
-    function createProposal(
-        uint256 propertyId,
-        string memory description
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).createProposal(
-            description
-        );
-        uint256 pid = IPropertyToken(properties[propertyId].token)
-            .proposalsLength() - 1;
-        emit ProposalCreated(propertyId, pid, description);
-    }
-
-    function vote(
-        uint256 propertyId,
-        uint256 proposalId,
-        bool support
-    ) external validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).voteFor(
-            msg.sender,
-            proposalId,
-            support
-        );
-        uint256 w = IPropertyToken(properties[propertyId].token).balanceOf(
-            msg.sender
-        );
-        emit Voted(propertyId, proposalId, msg.sender, support, w);
-    }
-
-    function finalizeProposal(
-        uint256 propertyId,
-        uint256 proposalId
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).finalizeProposal(
-            proposalId
-        );
-        (, uint256 yes, uint256 no, bool fin) = IPropertyToken(
-            properties[propertyId].token
-        ).getProposal(proposalId);
-        emit ProposalFinalized(propertyId, proposalId, (yes > no) && fin);
-    }
-
-    // ========= Getters ==========
-    function getPostMoneyValuation(
-        uint256 propertyId,
-        uint256 pre
-    ) external view validProperty(propertyId) returns (uint256) {
-        return
-            IPropertyToken(properties[propertyId].token).getPostMoneyValuation(
-                pre
-            );
-    }
-
-    function getIPropertyToken(
-        uint256 propertyId
-    ) external view validProperty(propertyId) returns (address) {
-        return properties[propertyId].token;
-    }
-
-    function getSeller(
-        uint256 propertyId
-    ) external view validProperty(propertyId) returns (address) {
-        return properties[propertyId].seller;
-    }
-
-    function proposalsLength(
-        uint256 propertyId
-    ) external view validProperty(propertyId) returns (uint256) {
-        return IPropertyToken(properties[propertyId].token).proposalsLength();
-    }
-
-    function getProposal(
-        uint256 propertyId,
-        uint256 proposalId
-    )
-        external
-        view
-        validProperty(propertyId)
-        returns (string memory desc, uint256 yes, uint256 no, bool finalized)
+    function buyTokens(uint256 pid, uint256 amount)
+      external payable whenNotPaused validProperty(pid)
     {
-        return
-            IPropertyToken(properties[propertyId].token).getProposal(
-                proposalId
-            );
+        _t(pid).buyTokensFor{value: msg.value}(msg.sender, amount);
+    }
+
+    function agreeDisclaimer(uint256 pid)
+      external whenNotPaused validProperty(pid)
+    {
+        _t(pid).agreeDisclaimerFor(msg.sender);
+    }
+
+    function reserveTokens(uint256 pid, uint256 amount)
+      external payable whenNotPaused validProperty(pid)
+    {
+        _t(pid).reserveTokensFor{value: msg.value}(msg.sender, amount);
+    }
+
+    function refundUnagreedBuyer(uint256 pid, address b)
+      external onlyOwner whenNotPaused validProperty(pid)
+    {
+        require(b != address(0), "Factory: zero buyer");
+        _t(pid).refundUnagreedBuyer(b);
+    }
+
+    function increaseSupply(uint256 pid, uint256 amt)
+      external onlyOwner validProperty(pid)
+    {
+        _t(pid).increaseSupply(amt);
+    }
+
+    function updateSellerAddress(uint256 pid, address newSeller)
+      external validProperty(pid)
+    {
+        require(newSeller != address(0), "Factory: zero newSeller");
+        Property storage p = properties[pid];
+        if (msg.sender != p.seller && msg.sender != whimsy) revert Unauthorized();
+        p.seller = newSeller;
+        _t(pid).updateSellerAddress(newSeller);
+        emit SellerUpdated(pid, newSeller);
+    }
+
+    function clawback(uint256 pid, address who)
+      external onlyOwner validProperty(pid)
+    {
+        require(who != address(0), "Factory: zero owner");
+        IPropertyToken tok = _t(pid);
+        uint256 bal = tok.balanceOf(who);
+        require(bal > 0, "Factory: no tokens");
+        tok.operatorTransfer(who, owner(), bal);
+        emit Clawback(pid, who, bal);
+    }
+
+    function pauseToken(uint256 pid) external onlyOwner whenNotPaused validProperty(pid) {
+        _t(pid).pause();
+    }
+    function unpauseToken(uint256 pid) external onlyOwner validProperty(pid) {
+        _t(pid).unpause();
+    }
+    function toggleTokenTransfers(uint256 pid, bool e) external onlyOwner validProperty(pid) {
+        _t(pid).toggleTransfers(e);
+    }
+    function setTokenOperator(uint256 pid, address op) external onlyOwner validProperty(pid) {
+        _t(pid).setOperator(op);
+    }
+    function mintMoreSupply(uint256 pid, uint256 amt)   external onlyOwner validProperty(pid) {
+        _t(pid).increaseSupply(amt);
+    }
+    function withdrawETHFromToken(uint256 pid)
+      external onlyOwner validProperty(pid)
+    {
+        _t(pid).withdraw();
+    }
+    function transferTokenOwnership(uint256 pid, address newOwner)
+      external onlyOwner validProperty(pid)
+    {
+        require(newOwner != address(0), "Factory: zero newOwner");
+        IPropertyToken tok = _t(pid);
+        address prev = tok.owner();
+        tok.transferOwnership(newOwner);
+        emit TokenOwnershipTransferred(pid, prev, newOwner);
+    }
+
+    function createProposal(uint256 pid, string calldata desc)
+      external onlyOwner validProperty(pid)
+    {
+        _t(pid).createProposal(desc);
+    }
+    function vote(uint256 pid, uint256 propId, bool support)
+      external validProperty(pid)
+    {
+        _t(pid).voteFor(msg.sender, propId, support);
+    }
+    function finalizeProposal(uint256 pid, uint256 propId)
+      external onlyOwner validProperty(pid)
+    {
+        _t(pid).finalizeProposal(propId);
+    }
+
+    // getters just forward to token:
+    function getPostMoneyValuation(uint256 pid, uint256 pre)
+      external view validProperty(pid) returns (uint256)
+    {
+        return _t(pid).getPostMoneyValuation(pre);
+    }
+    function getIPropertyToken(uint256 pid)
+      external view validProperty(pid) returns (address)
+    {
+        return properties[pid].token;
+    }
+    function getSeller(uint256 pid)
+      external view validProperty(pid) returns (address)
+    {
+        return properties[pid].seller;
+    }
+    function proposalsLength(uint256 pid)
+      external view validProperty(pid) returns (uint256)
+    {
+        return _t(pid).proposalsLength();
+    }
+    function getProposal(uint256 pid, uint256 propId)
+      external view validProperty(pid)
+      returns (string memory, uint256, uint256, bool)
+    {
+        return _t(pid).getProposal(propId);
     }
 }

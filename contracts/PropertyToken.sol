@@ -5,10 +5,10 @@ import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
+import "./PropertyGovernance.sol";
 
-import "hardhat/console.sol";
 
-contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
+contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable, PropertyTokenGovernance {
     address public seller;
     address public operator;
     address public factory;
@@ -57,16 +57,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     event DisclaimerAgreed(address indexed buyer);
     event RefundIssued(address indexed buyer, uint256 amount);
 
-    // Governance
-    event ProposalCreated(uint256 indexed proposalId, string description);
-    event Voted(
-        uint256 indexed proposalId,
-        address voter,
-        bool support,
-        uint256 weight
-    );
-    event ProposalFinalized(uint256 indexed proposalId, bool passed);
-
     modifier onlyOperator() {
         require(msg.sender == operator, "Not authorized: operator only");
         _;
@@ -91,7 +81,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         seller = seller_;
         factory = owner_;
 
-        // Calculate by percent constants instead of “97” and “3” inline:
+
         uint256 whimsyAllocation = (initialSupply_ *
             WHIMSY_ALLOCATION_PERCENT) / PERCENT_BASE;
         uint256 sellerAllocation = (initialSupply_ *
@@ -109,7 +99,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         _unpause();
     }
 
-    // ===== Admin Functions =====
+
     function setOperator(address newOperator) external onlyOwner {
         require(newOperator != address(0), "Invalid operator address");
         emit OperatorUpdated(operator, newOperator);
@@ -152,7 +142,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         emit Withdrawn(balance, seller);
     }
 
-    // ===== Sale Management =====
 
     function setSaleParameters(
         uint256 _tokensForSale,
@@ -163,7 +152,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
         uint256 currentTotal = totalSupply();
 
-        // snapshot here
+
         saleSupplySnapshot = currentTotal;
 
         require(
@@ -194,40 +183,10 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         );
     }
 
-    // function agreeDisclaimer() external {
-    //     hasAgreedDisclaimer[msg.sender] = true;
-    //     emit DisclaimerAgreed(msg.sender);
-    // }
-
     function agreeDisclaimerFor(address buyer) external onlyFactory {
         hasAgreedDisclaimer[buyer] = true;
         emit DisclaimerAgreed(buyer);
     }
-
-    // function reserveTokens(
-    //     uint256 amount
-    // ) external payable whenNotPaused nonReentrant {
-    //     require(amount > 0, "Amount must be > 0");
-    //     require(
-    //         pendingReservations[msg.sender].amount == 0,
-    //         "Reservation exists"
-    //     );
-    //     // make sure we don't over‑reserve
-    //     require(
-    //         amount <= tokensForSale - totalReserved,
-    //         "Not enough tokens left"
-    //     );
-
-    //     // must send correct ETH
-    //     require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
-
-    //     // record reservation
-    //     pendingReservations[msg.sender] = Reservation({
-    //         amount: amount,
-    //         timestamp: block.timestamp
-    //     });
-    //     totalReserved += amount;
-    // }
 
     function reserveTokensFor(
         address buyer,
@@ -236,16 +195,14 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
         require(amount > 0, "Amount must be > 0");
         require(pendingReservations[buyer].amount == 0, "Reservation exists");
-        // make sure we don't over‑reserve
+        
         require(
             amount <= tokensForSale - totalReserved,
             "Not enough tokens left"
         );
 
-        // must send correct ETH
         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
 
-        // record reservation
         pendingReservations[buyer] = Reservation({
             amount: amount,
             timestamp: block.timestamp
@@ -265,11 +222,9 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             "Timeout not reached"
         );
 
-        // free up the held tokens
         totalReserved -= res.amount;
         delete pendingReservations[buyer];
 
-        // send ETH back
         (bool success, ) = payable(buyer).call{value: res.amount * tokenPrice}(
             ""
         );
@@ -277,45 +232,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
         emit RefundIssued(buyer, res.amount);
     }
-
-    // function buyTokens(
-    //     uint256 amount
-    // ) external payable whenNotPaused nonReentrant {
-    //     require(
-    //         hasAgreedDisclaimer[msg.sender],
-    //         "Must agree to disclaimer first"
-    //     );
-    //     require(amount > 0, "Amount must be > 0");
-
-    //     Reservation memory res = pendingReservations[msg.sender];
-
-    //     if (res.amount > 0) {
-    //         // === buying via an existing reservation ===
-    //         require(amount == res.amount, "Must buy reserved amount");
-    //         require(msg.value == 0, "No ETH needed: already reserved");
-
-    //         totalReserved -= amount;
-    //         delete pendingReservations[msg.sender];
-
-    //         tokensForSale -= amount;
-
-    //         totalRaised += amount * tokenPrice;
-    //     } else {
-    //         // === direct purchase ===
-    //         require(
-    //             amount <= tokensForSale - totalReserved,
-    //             "Not enough tokens"
-    //         );
-    //         require(msg.value == amount * tokenPrice, "Incorrect ETH sent");
-
-    //         tokensForSale -= amount;
-    //         totalRaised += msg.value;
-    //     }
-
-    //     // transfer the tokens
-    //     _transfer(seller, msg.sender, amount);
-    //     emit TokensPurchased(msg.sender, amount);
-    // }
 
     function buyTokensFor(
         address buyer,
@@ -362,7 +278,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         _transfer(from, to, amount);
     }
 
-    // ===== Transfer Hook =====
     function _update(
         address from,
         address to,
@@ -377,15 +292,15 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         address to,
         uint256 amount
     ) internal view {
-        // Allow minting/burning or active transfers
+        
         require(
             transfersEnabled || from == address(0) || to == address(0),
             "Transfers are disabled"
         );
 
-        // If this is a normal transfer (not mint or burn), enforce caps
+
         if (from != address(0) && to != address(0)) {
-            // Seller must retain the target floor
+            
             if (from == seller) {
                 uint256 afterBalance = balanceOf(seller) - amount;
                 require(
@@ -393,7 +308,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
                     "Seller must retain minimum ownership"
                 );
             }
-            // No buyer may exceed the 15% cap
+            
             if (to != seller) {
                 uint256 snapshot = saleSupplySnapshot == 0
                     ? totalSupply()
@@ -407,78 +322,38 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         }
     }
 
-    // ===== Governance =====
-
-    struct Proposal {
-        string description;
-        uint256 yesVotes;
-        uint256 noVotes;
-        bool finalized;
-        mapping(address => bool) hasVoted;
-    }
-
     Proposal[] private _proposals;
 
-    function createProposal(string memory description) external onlyOperator {
-        Proposal storage newProposal = _proposals.push();
-        newProposal.description = description;
-        emit ProposalCreated(_proposals.length - 1, description);
+    function createProposal(string memory description)
+        public
+        override
+        onlyOperator
+    {
+        super.createProposal(description);
     }
-
-    // function vote(uint256 proposalId, bool support) external {
-    //     Proposal storage p = _proposals[proposalId];
-    //     require(!p.finalized, "Proposal finalized");
-    //     require(!p.hasVoted[msg.sender], "Already voted");
-
-    //     uint256 weight = balanceOf(msg.sender);
-    //     require(weight > 0, "No voting power");
-
-    //     if (support) {
-    //         p.yesVotes += weight;
-    //     } else {
-    //         p.noVotes += weight;
-    //     }
-
-    //     p.hasVoted[msg.sender] = true;
-    //     emit Voted(proposalId, msg.sender, support, weight);
-    // }
 
     function voteFor(
         address voter,
         uint256 proposalId,
         bool support
-    ) external onlyOperator {
-        Proposal storage p = _proposals[proposalId];
-        require(!p.finalized, "Proposal finalized");
-        require(!p.hasVoted[voter], "Already voted");
-
-        uint256 weight = balanceOf(voter);
-        require(weight > 0, "No voting power");
-
-        if (support) {
-            p.yesVotes += weight;
-        } else {
-            p.noVotes += weight;
-        }
-
-        p.hasVoted[voter] = true;
-        emit Voted(proposalId, voter, support, weight);
+    ) public override onlyOperator {
+        super.voteFor(voter, proposalId, support);
     }
 
-    function finalizeProposal(uint256 proposalId) external onlyOperator {
-        Proposal storage p = _proposals[proposalId];
-        require(!p.finalized, "Already finalized");
-
-        p.finalized = true;
-        bool passed = p.yesVotes > p.noVotes;
-        emit ProposalFinalized(proposalId, passed);
+    function finalizeProposal(uint256 proposalId)
+        public
+        override
+        onlyOperator
+    {
+        super.finalizeProposal(proposalId);
     }
 
     function getProposal(
         uint256 proposalId
     )
-        external
+        public
         view
+        override
         returns (
             string memory description,
             uint256 yesVotes,
@@ -486,34 +361,14 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             bool finalized
         )
     {
-        Proposal storage p = _proposals[proposalId];
-        return (p.description, p.yesVotes, p.noVotes, p.finalized);
+        return super.getProposal(proposalId);
     }
 
-    function proposalsLength() external view returns (uint256) {
-        return _proposals.length;
+    function proposalsLength() public view override returns (uint256) {
+        return super.proposalsLength();
     }
 
     receive() external payable {}
 
     fallback() external payable {}
 }
-
-//factory property token from whimsy - done
-//token operator only one for all tokens - done
-//no need to redeploy for factory - done
-//gawa ng interface to include
-//check onlyOwner
-//add withdraw
-//transfers enabled
-//after mint set false transfer enabled
-//_update super._update
-//address(0) is mint and burn
-// add property for property value
-//increase tokensold in buy
-//in property value
-//try using amount raised
-//is withdrawal once or per transaction?
-
-//wei amount
-//add clawback
