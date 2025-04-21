@@ -18,7 +18,7 @@ interface IPropertyToken {
     function unpause() external;
     function toggleTransfers(bool enabled) external;
     function setOperator(address newOperator) external;
-    function withdraw() external;
+    function withdrawPayment() external;
 
     // --- Disclaimer / Reservation ---
     function agreeDisclaimer() external;
@@ -45,4 +45,11 @@ interface IPropertyToken {
 
     function owner() external view returns (address);
     function transferOwnership(address newOwner) external;
+
+    function tokenPrice() external view returns (uint256);
+    function tokensForSale() external view returns (uint256);
+    function targetSellerOwnership() external view returns (uint256);
+    function totalRaised() external view returns (uint256);
+    function totalReserved() external view returns (uint256);
+    function saleSupplySnapshot() external view returns (uint256);
 }
