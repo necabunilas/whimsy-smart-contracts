@@ -8,7 +8,7 @@ interface IPropertyToken {
         uint256 tokenPrice,
         uint256 targetSellerOwnership
     ) external;
-    function buyTokens(uint256 amount) external payable;
+    function setSigner(address assignedSigner) external; 
     function buyTokensFor(address buyer, uint256 amount) external payable;
     function operatorTransfer(address from, address to, uint256 amount) external;
     function increaseSupply(uint256 additionalTokens) external;
@@ -23,13 +23,11 @@ interface IPropertyToken {
     // --- Disclaimer / Reservation ---
     function agreeDisclaimer() external;
     function agreeDisclaimerFor(address buyer) external;
-    function reserveTokens(uint256 amount) external payable;
     function reserveTokensFor(address buyer, uint256 amount) external payable;
     function refundUnagreedBuyer(address buyer) external;
 
     // --- Governance ---
     function createProposal(string calldata description) external;
-    function vote(uint256 proposalId, bool support) external;
     function voteFor(address voter, uint256 proposalId, bool support) external;
     function finalizeProposal(uint256 proposalId) external;
     function getProposal(uint256 proposalId) external view returns (
