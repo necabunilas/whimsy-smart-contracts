@@ -124,10 +124,10 @@ contract PropertyTokenFactory is Ownable, Pausable {
         return address(tok);
     }
 
-    function setWhimsy(address newWhimsy) external onlyOwner {
+    function setWhimsy(uint256 propertyId, address newWhimsy) external onlyOwner {
         require(newWhimsy != address(0), "Factory: zero address");
         emit WhimsyUpdated(whimsy, newWhimsy);
-        whimsy = newWhimsy;
+        _t(propertyId).setWhimsy(newWhimsy);
     }
 
     function setSigner(address assignedSigner) public onlyOwner {

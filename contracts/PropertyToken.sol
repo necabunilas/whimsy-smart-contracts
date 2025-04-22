@@ -23,6 +23,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     address public operator;
     address public factory;
     address public governanceContract;
+    address public whimsy;
 
     bool public transfersEnabled = true;
 
@@ -68,6 +69,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     event Withdrawn(uint256 amount, address to);
     event DisclaimerAgreed(address indexed buyer);
     event RefundIssued(address indexed buyer, uint256 amount);
+    event WhimsyUpdated(address indexed oldWhimsy, address indexed newWhimsy);
 
     modifier onlyOperator() {
         require(msg.sender == operator, "Not authorized: operator only");
@@ -93,6 +95,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(whimsyAddress != address(0), "Invalid whimsy");
         require(paymentTokenAddress != address(0), "Invalid paymentToken");
 
+        whimsy = whimsyAddress;
         seller = seller_;
         factory = owner_;
         paymentToken = IERC20(paymentTokenAddress);
@@ -115,6 +118,12 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
     function unpause() external onlyOwner {
         _unpause();
+    }
+
+    function setWhimsy(address newWhimsy) external onlyOwner {
+        require(newWhimsy != address(0), "Invalid address");
+        emit WhimsyUpdated(whimsy, newWhimsy);
+        whimsy = newWhimsy;
     }
 
     function setRequireSignatureOnTransfer(bool on) external onlyOwner {

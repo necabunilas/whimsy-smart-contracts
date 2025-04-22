@@ -19,6 +19,7 @@ interface IPropertyToken {
     function toggleTransfers(bool enabled) external;
     function setOperator(address newOperator) external;
     function withdrawPayment() external;
+    function setWhimsy(address newWhimsy) external;
 
     // --- Disclaimer / Reservation ---
     function agreeDisclaimer() external;
