@@ -9,7 +9,6 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
-import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
 contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     using SafeERC20 for IERC20;
@@ -35,6 +34,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     uint256 public totalReserved;
     uint256 public saleSupplySnapshot;
     address private signer;
+    uint8 public paymentTokenDecimals;
 
     uint8 public constant PERCENT_BASE = 100;
     uint8 public constant WHIMSY_ALLOCATION_PERCENT = 3;
@@ -43,7 +43,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     uint8 public constant MIN_SELLER_PERCENT = 10;
     uint8 public constant MAX_SELLER_PERCENT = 30;
     uint8 public constant MAX_BUYER_PERCENT = 15;
-    uint8 public paymentTokenDecimals;
 
     uint256 public constant AGREEMENT_TIMEOUT = 5 days;
 
@@ -110,7 +109,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         factory = owner_;
         paymentToken = IERC20(paymentTokenAddress);
         signer = assignedSigner;
-
         paymentTokenDecimals = IERC20Metadata(paymentTokenAddress).decimals();
         // mint the initial split
         uint256 whimsyAlloc = (initialSupply_ * WHIMSY_ALLOCATION_PERCENT) /
@@ -120,7 +118,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         _mint(whimsyAddress, whimsyAlloc);
     }
 
-    function getPaymentTokenDecimals() external view returns (uint8) {
+    function decimals() public view override returns (uint8) {
         return paymentTokenDecimals;
     }
 
@@ -238,7 +236,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(amount <= tokensForSale - totalReserved, "Exceeds sale");
 
         // pull paymentToken in advance
-        uint256 cost = (amount * tokenPrice) / (10 ** paymentTokenDecimals);
+        uint256 cost = (amount * tokenPrice) / (10 ** decimals());
         paymentToken.safeTransferFrom(buyer, address(this), cost);
 
         pendingReservations[buyer] = Reservation(amount, block.timestamp);
@@ -259,7 +257,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         totalReserved -= r.amount;
         delete pendingReservations[buyer];
 
-        uint256 cost = (r.amount * tokenPrice) / (10 ** paymentTokenDecimals);
+        uint256 cost = (r.amount * tokenPrice) / (10 ** decimals());
         paymentToken.safeTransfer(buyer, cost);
         emit RefundIssued(buyer, r.amount);
     }
@@ -279,7 +277,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         require(hasAgreedDisclaimer[buyer], "Disclaim first");
         require(amount > 0, "Amount>0");
 
-        uint256 cost = (amount * tokenPrice) / (10 ** paymentTokenDecimals);
+        uint256 cost = (amount * tokenPrice) / (10 ** decimals());
 
         Reservation memory r = pendingReservations[buyer];
         if (r.amount > 0) {
