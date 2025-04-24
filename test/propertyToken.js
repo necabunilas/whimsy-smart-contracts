@@ -258,12 +258,12 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       const tokenBalBefore = await usdc.balanceOf(token.target);
       expect(tokenBalBefore).to.equal(cost); // reserved + buy
 
-      const sellerBalBefore = await usdc.balanceOf(seller.address);
-      await factory.withdrawPayment(1);
-      expect(await usdc.balanceOf(token.target)).to.equal(0);
-      expect(
-        (await usdc.balanceOf(seller.address)) - sellerBalBefore
-      ).to.equal(tokenBalBefore);      
+      // const sellerBalBefore = await usdc.balanceOf(seller.address);
+      await expect(factory.withdrawPayment(1)).to.be.revertedWith("Cannot withdraw during sale");
+      // expect(await usdc.balanceOf(token.target)).to.equal(0);
+      // expect(
+      //   (await usdc.balanceOf(seller.address)) - sellerBalBefore
+      // ).to.equal(tokenBalBefore);      
     });
   });
 
@@ -324,6 +324,30 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       ).to.equal(totalCost);
     });
   });
+
+  it("should allow owner to end the sale early, block purchases, and allow withdrawal", async function () {
+    // Step 1: Buyer agrees to disclaimer
+    await factory.connect(buyer).agreeDisclaimer(1);
+  
+    // Step 2: Buyer approves token contract to spend USDC
+    const purchaseAmount = 1000n;
+    const totalCost = purchaseAmount * 10n ** 6n; // since USDC has 6 decimals
+    await usdc.connect(buyer).approve(token.target, totalCost);
+
+    await factory.connect(buyer).buyTokens(1, purchaseAmount)
+  
+    // Step 3: Owner ends the sale early
+    await expect(factory.connect(owner).endSaleEarly(1))
+      .to.emit(token, "SaleEndedEarly");
+  
+    // Step 4: Buyer tries to buy tokens — should revert
+    await expect(factory.connect(buyer).buyTokens(1, purchaseAmount))
+      .to.be.revertedWith("Sale has ended");
+  
+    // Step 5: Owner withdraws payment (should succeed, even if balance is 0)
+    await expect(factory.connect(owner).withdrawPayment(1))
+      .to.emit(token, "Withdrawn");
+  });  
 
   describe("getters", () => {
     it("returns valuation, token address & seller", async () => {

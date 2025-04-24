@@ -20,6 +20,7 @@ interface IPropertyToken {
     function setOperator(address newOperator) external;
     function withdrawPayment() external;
     function setWhimsy(address newWhimsy) external;
+    function endSaleEarly() external;
 
     // --- Disclaimer / Reservation ---
     function agreeDisclaimer() external;

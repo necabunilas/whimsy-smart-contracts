@@ -10,7 +10,6 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 error Unauthorized();
 
 contract PropertyTokenFactory is Ownable, Pausable {
-    
     IERC20 public immutable paymentToken;
     struct Property {
         address token;
@@ -124,7 +123,10 @@ contract PropertyTokenFactory is Ownable, Pausable {
         return address(tok);
     }
 
-    function setWhimsy(uint256 propertyId, address newWhimsy) external onlyOwner {
+    function setWhimsy(
+        uint256 propertyId,
+        address newWhimsy
+    ) external onlyOwner {
         require(newWhimsy != address(0), "Factory: zero address");
         emit WhimsyUpdated(whimsy, newWhimsy);
         _t(propertyId).setWhimsy(newWhimsy);
@@ -158,6 +160,12 @@ contract PropertyTokenFactory is Ownable, Pausable {
         address assignedSigner
     ) public onlyOwner {
         _t(propertyId).setSigner(assignedSigner);
+    }
+
+    function endSaleEarly(
+        uint256 propertyId
+    ) external onlyOwner whenNotPaused validProperty(propertyId) {
+        _t(propertyId).endSaleEarly();
     }
 
     function buyTokens(
@@ -276,36 +284,6 @@ contract PropertyTokenFactory is Ownable, Pausable {
         address prev = tok.owner();
         tok.transferOwnership(newOwner);
         emit TokenOwnershipTransferred(propertyId, prev, newOwner);
-    }
-
-    function createProposal(
-        uint256 propertyId,
-        string memory description
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).createProposal(
-            description
-        );
-    }
-
-    function vote(
-        uint256 propertyId,
-        uint256 proposalId,
-        bool support
-    ) external validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).voteFor(
-            msg.sender,
-            proposalId,
-            support
-        );
-    }
-
-    function finalizeProposal(
-        uint256 propertyId,
-        uint256 proposalId
-    ) external onlyOwner validProperty(propertyId) {
-        IPropertyToken(properties[propertyId].token).finalizeProposal(
-            proposalId
-        );
     }
 
     // getters just forward to token:

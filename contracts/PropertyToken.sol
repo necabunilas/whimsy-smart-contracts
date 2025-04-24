@@ -24,6 +24,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     address public factory;
     address public governanceContract;
     address public whimsy;
+    bool public saleEnded = false;
 
     bool public transfersEnabled = true;
 
@@ -70,6 +71,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     event DisclaimerAgreed(address indexed buyer);
     event RefundIssued(address indexed buyer, uint256 amount);
     event WhimsyUpdated(address indexed oldWhimsy, address indexed newWhimsy);
+    event SaleEndedEarly();
 
     modifier onlyOperator() {
         require(msg.sender == operator, "Not authorized: operator only");
@@ -168,7 +170,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             msg.sender == owner() || msg.sender == operator,
             "Not authorized"
         );
-        require(tokensForSale == 0, "Cannot withdraw during sale");
+        require(saleEnded, "Cannot withdraw during sale");
         uint256 bal = paymentToken.balanceOf(address(this));
         require(bal > 0, "No funds to withdraw");
         paymentToken.safeTransfer(seller, bal);
@@ -252,10 +254,18 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         emit RefundIssued(buyer, r.amount);
     }
 
+    function endSaleEarly() external onlyOwner whenNotPaused {
+        require(!saleEnded, "Sale already ended");
+        saleEnded = true;
+        tokensForSale = 0; // Optional: disable any further token purchases
+        emit SaleEndedEarly();
+    }
+
     function buyTokensFor(
         address buyer,
         uint256 amount
     ) external nonReentrant whenNotPaused onlyFactory {
+        require(!saleEnded, "Sale has ended");
         require(hasAgreedDisclaimer[buyer], "Disclaim first");
         require(amount > 0, "Amount>0");
 
