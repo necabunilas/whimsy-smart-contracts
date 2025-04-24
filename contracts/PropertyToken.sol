@@ -168,6 +168,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
             msg.sender == owner() || msg.sender == operator,
             "Not authorized"
         );
+        require(tokensForSale == 0, "Cannot withdraw during sale");
         uint256 bal = paymentToken.balanceOf(address(this));
         require(bal > 0, "No funds to withdraw");
         paymentToken.safeTransfer(seller, bal);
