@@ -212,7 +212,7 @@ contract PropertyTokenFactory is Ownable, Pausable {
     function updateSellerAddress(
         uint256 propertyId,
         address newSeller
-    ) external whenNotPaused validProperty(propertyId) {
+    ) external whenNotPaused validProperty(propertyId) onlyOwner{
         require(newSeller != address(0), "Factory: zero newSeller");
         Property storage p = properties[propertyId];
         if (msg.sender != p.seller && msg.sender != whimsy)
