@@ -265,7 +265,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     function endSaleEarly() external onlyOwner whenNotPaused {
         require(!saleEnded, "Sale already ended");
         saleEnded = true;
-        tokensForSale = 0; // Optional: disable any further token purchases
         emit SaleEndedEarly();
     }
 
