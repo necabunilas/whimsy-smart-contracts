@@ -123,6 +123,19 @@ contract PropertyTokenFactory is Ownable, Pausable {
         return address(tok);
     }
 
+    function registerExternalProperty(
+        address tokenAddress,
+        address seller
+    ) external onlyOwner {
+        require(tokenAddress != address(0), "Factory: zero token");
+        require(seller != address(0), "Factory: zero seller");
+
+        uint256 id = ++propertyCount;
+        properties[id] = Property({token: tokenAddress, seller: seller});
+
+        emit NewProperty(id, tokenAddress);
+    }
+
     function setWhimsy(
         uint256 propertyId,
         address newWhimsy
@@ -170,27 +183,30 @@ contract PropertyTokenFactory is Ownable, Pausable {
 
     function buyTokens(
         uint256 propertyId,
+        address buyer,
         uint256 amount
-    ) external whenNotPaused validProperty(propertyId) {
+    ) external whenNotPaused validProperty(propertyId) onlyOwner{
         address tok = properties[propertyId].token;
 
         // mint/transfer tokens to buyer
-        IPropertyToken(tok).buyTokensFor(msg.sender, amount);
+        IPropertyToken(tok).buyTokensFor(buyer, amount);
     }
 
     function agreeDisclaimer(
-        uint256 pid
-    ) external whenNotPaused validProperty(pid) {
-        _t(pid).agreeDisclaimerFor(msg.sender);
+        uint256 pid,
+        address buyer
+    ) external whenNotPaused validProperty(pid) onlyOwner{
+        _t(pid).agreeDisclaimerFor(buyer);
     }
 
     function reserveTokens(
         uint256 pid,
+        address buyer,
         uint256 amount
-    ) external whenNotPaused validProperty(pid) {
+    ) external whenNotPaused validProperty(pid) onlyOwner{
         // _t(pid) is your IPropertyToken
         // reservation contract will pull USDC from buyer via paymentToken.safeTransferFrom
-        _t(pid).reserveTokensFor(msg.sender, amount);
+        _t(pid).reserveTokensFor(buyer, amount);
     }
 
     function refundUnagreedBuyer(
@@ -212,7 +228,7 @@ contract PropertyTokenFactory is Ownable, Pausable {
     function updateSellerAddress(
         uint256 propertyId,
         address newSeller
-    ) external whenNotPaused validProperty(propertyId) onlyOwner{
+    ) external whenNotPaused validProperty(propertyId) onlyOwner {
         require(newSeller != address(0), "Factory: zero newSeller");
         Property storage p = properties[propertyId];
         if (msg.sender != p.seller && msg.sender != whimsy)
@@ -311,5 +327,4 @@ contract PropertyTokenFactory is Ownable, Pausable {
     ) external view validProperty(pid) returns (uint256) {
         return _t(pid).proposalsLength();
     }
-
 }

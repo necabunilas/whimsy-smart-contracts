@@ -22,6 +22,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     address public seller;
     address public operator;
     address public factory;
+    address public governanceContract;
     address public whimsy;
     bool public saleEnded = false;
 
@@ -247,12 +248,12 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         address buyer
     ) external onlyOwner whenNotPaused nonReentrant {
         Reservation memory r = pendingReservations[buyer];
-        require(r.amount > 0, "No reservation");
-        require(!hasAgreedDisclaimer[buyer], "Already agreed");
         require(
             block.timestamp >= r.timestamp + AGREEMENT_TIMEOUT,
             "Too early"
         );
+        require(r.amount > 0, "No reservation");
+        require(!hasAgreedDisclaimer[buyer], "Already agreed");
 
         totalReserved -= r.amount;
         delete pendingReservations[buyer];
