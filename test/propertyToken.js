@@ -1,7 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
-describe("PropertyTokenFactory & PropertyToken", function () {
+describe("PropertyTokenAdmin & PropertyToken", function () {
   let factory, token, usdc;
   let owner, seller, whimsy, buyer, other;
 
@@ -26,14 +26,14 @@ describe("PropertyTokenFactory & PropertyToken", function () {
 
     // ➋ Deploy factory
     const Factory = await ethers.getContractFactory(
-      "PropertyTokenFactory",
+      "PropertyTokenAdmin",
       owner
     );
     factory = await Factory.deploy(whimsy.address, usdc.target);
     await factory.waitForDeployment();
 
     // ➌ Create a new PropertyToken
-    const tx = await factory.createIPropertyToken(
+    const tx = await factory.deployPropertyToken(
       "TestProp",
       "TP",
       initialSupply,
@@ -73,19 +73,13 @@ describe("PropertyTokenFactory & PropertyToken", function () {
     expect(await token.name()).to.equal("TestProp");
     expect(await token.symbol()).to.equal("TP");
 
-    expect(await token.balanceOf(seller.address)).to.equal(
-      sellerAllocation
-    );
-    expect(await token.balanceOf(whimsy.address)).to.equal(
-      whimsyAllocation
-    );
+    expect(await token.balanceOf(seller.address)).to.equal(sellerAllocation);
+    expect(await token.balanceOf(whimsy.address)).to.equal(whimsyAllocation);
     expect(await token.totalSupply()).to.equal(initialSupply);
 
     expect(await token.tokensForSale()).to.equal(tokensForSale);
     expect(await token.tokenPrice()).to.equal(pricePerToken);
-    expect(await token.targetSellerOwnership()).to.equal(
-      targetSellerOwnership
-    );
+    expect(await token.targetSellerOwnership()).to.equal(targetSellerOwnership);
 
     // // owner & operator = factory
     expect(await token.owner()).to.equal(factory.target);
@@ -116,12 +110,7 @@ describe("PropertyTokenFactory & PropertyToken", function () {
     it("accepts valid parameters", async () => {
       const newTarget = (initialSupply * 25) / 100; // 37 500
       const newForSale = sellerAllocation - newTarget; // 108 000
-      await factory.setSaleParameters(
-        1,
-        newForSale,
-        pricePerToken,
-        newTarget
-      );
+      await factory.setSaleParameters(1, newForSale, pricePerToken, newTarget);
 
       expect(await token.tokensForSale()).to.equal(newForSale);
       expect(await token.tokenPrice()).to.equal(pricePerToken);
@@ -141,9 +130,7 @@ describe("PropertyTokenFactory & PropertyToken", function () {
 
     it("lets buyer agree & reserve via factory", async () => {
       await factory.connect(buyer).agreeDisclaimer(1);
-      await usdc
-        .connect(buyer)
-        .approve(token.target, pricePerToken * 10n);
+      await usdc.connect(buyer).approve(token.target, pricePerToken * 10n);
       await factory.connect(buyer).reserveTokens(1, 10);
       const res = await token.pendingReservations(buyer.address);
       expect(res.amount).to.equal(10);
@@ -151,12 +138,8 @@ describe("PropertyTokenFactory & PropertyToken", function () {
 
     it("lets buyer buy reserved amount (no extra USDC)", async () => {
       await factory.connect(buyer).agreeDisclaimer(1);
-      await usdc
-        .connect(buyer)
-        .approve(token.target, pricePerToken * 10n);
-      await usdc
-        .connect(buyer)
-        .approve(factory.target, pricePerToken * 10n);
+      await usdc.connect(buyer).approve(token.target, pricePerToken * 10n);
+      await usdc.connect(buyer).approve(factory.target, pricePerToken * 10n);
       await factory.connect(buyer).reserveTokens(1, 10);
       await factory.connect(buyer).buyTokens(1, 10);
       expect(await token.balanceOf(buyer.address)).to.equal(10);
@@ -164,12 +147,8 @@ describe("PropertyTokenFactory & PropertyToken", function () {
 
     it("lets buyer do a direct purchase", async () => {
       await factory.connect(buyer).agreeDisclaimer(1);
-      await usdc
-        .connect(buyer)
-        .approve(token.target, pricePerToken * 20n);
-      await usdc
-        .connect(buyer)
-        .approve(factory.target, pricePerToken * 20n);
+      await usdc.connect(buyer).approve(token.target, pricePerToken * 20n);
+      await usdc.connect(buyer).approve(factory.target, pricePerToken * 20n);
       await factory.connect(buyer).buyTokens(1, 20);
       expect(await token.balanceOf(buyer.address)).to.equal(20);
     });
@@ -185,7 +164,7 @@ describe("PropertyTokenFactory & PropertyToken", function () {
     it("lets seller or whimsy update their address", async () => {
       await expect(
         factory.connect(buyer).updateSellerAddress(1, other.address)
-      ).to.be.revertedWithCustomError(factory, "Unauthorized");      
+      ).to.be.revertedWithCustomError(factory, "Unauthorized");
       await factory.connect(seller).updateSellerAddress(1, other.address);
       expect(await factory.getSeller(1)).to.equal(other.address);
       await factory.connect(whimsy).updateSellerAddress(1, seller.address);
@@ -202,12 +181,8 @@ describe("PropertyTokenFactory & PropertyToken", function () {
         targetSellerOwnership
       );
       await factory.connect(buyer).agreeDisclaimer(1);
-      await usdc
-        .connect(buyer)
-        .approve(token.target, pricePerToken * 10n);
-      await usdc
-        .connect(buyer)
-        .approve(factory.target, pricePerToken * 10n);
+      await usdc.connect(buyer).approve(token.target, pricePerToken * 10n);
+      await usdc.connect(buyer).approve(factory.target, pricePerToken * 10n);
       await factory.connect(buyer).buyTokens(1, 10);
     });
 
@@ -216,9 +191,7 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       const ownerBalBefore = await token.balanceOf(owner.address);
       await factory.clawback(1, buyer.address);
       expect(await token.balanceOf(buyer.address)).to.equal(0);
-      expect(await token.balanceOf(owner.address)).to.be.gt(
-        ownerBalBefore
-      );
+      expect(await token.balanceOf(owner.address)).to.be.gt(ownerBalBefore);
     });
   });
 
@@ -227,28 +200,28 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       // initially transfersEnabled = true
       await factory.toggleTokenTransfers(1, false);
       expect(await token.transfersEnabled()).to.be.false;
-  
+
       // try a direct transfer: seller → buyer should revert
       await expect(
         token.connect(seller).transfer(buyer.address, 1)
       ).to.be.revertedWith("Direct transfers disabled");
-  
+
       // re‑enable transfers
       await factory.toggleTokenTransfers(1, true);
       expect(await token.transfersEnabled()).to.be.true;
-  
+
       // now the same transfer should succeed
       // const tx = await token.connect(seller).transfer(buyer.address, 1);
       // await tx.wait();
       // expect(await token.balanceOf(buyer.address)).to.equal(1);
     });
-  });  
+  });
 
   describe("operator control via factory", () => {
     it("factory is owner/operator and can pause", async () => {
-      await expect(
-        token.connect(buyer).pause()
-      ).to.be.revertedWithCustomError(token, "OwnableUnauthorizedAccount").withArgs(buyer.address);      
+      await expect(token.connect(buyer).pause())
+        .to.be.revertedWithCustomError(token, "OwnableUnauthorizedAccount")
+        .withArgs(buyer.address);
       await factory.pauseToken(1);
       expect(await token.paused()).to.be.true;
       await factory.unpauseToken(1);
@@ -259,7 +232,7 @@ describe("PropertyTokenFactory & PropertyToken", function () {
   describe("USDC flows", () => {
     it("lets seller withdraw USDC after token sale", async () => {
       const amt = 10n;
-      const cost = pricePerToken * amt / BigInt(1000000);
+      const cost = (pricePerToken * amt) / BigInt(1000000);
 
       await usdc.connect(buyer).approve(token.target, cost);
       // await usdc.connect(buyer).approve(factory.target, cost);
@@ -270,34 +243,36 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       expect(tokenBalBefore).to.equal(cost); // reserved + buy
 
       // const sellerBalBefore = await usdc.balanceOf(seller.address);
-      await expect(factory.withdrawPayment(1)).to.be.revertedWith("Cannot withdraw during sale");
+      await expect(factory.withdrawPayment(1)).to.be.revertedWith(
+        "Cannot withdraw during sale"
+      );
       // expect(await usdc.balanceOf(token.target)).to.equal(0);
       // expect(
       //   (await usdc.balanceOf(seller.address)) - sellerBalBefore
-      // ).to.equal(tokenBalBefore);      
+      // ).to.equal(tokenBalBefore);
     });
   });
 
   // describe("ownership & governance", () => {
   //   it("supports full proposal lifecycle", async () => {
   //     await factory.createProposal(1, "Do A");
-  
+
   //     const propId = await factory.proposalsLength(1) - 1n;
-  
+
   //     await factory.connect(seller).vote(1, propId, true);
-  
+
   //     const [, yes, no, finBefore] = await factory.getProposal(1, propId);
   //     expect(yes).to.be.gt(0);
   //     expect(no).to.equal(0);
   //     expect(finBefore).to.be.false;
-  
+
   //     await factory.finalizeProposal(1, propId);
   //     const [, yesAfter, noAfter, fin] = await factory.getProposal(1, propId);
   //     expect(yesAfter).to.be.gt(0);
   //     expect(noAfter).to.equal(0);
   //     expect(fin).to.be.true;
   //   });
-  // });  
+  // });
 
   describe("refundUnagreedBuyer via factory", () => {
     const FIVE_DAYS = 5 * 24 * 60 * 60;
@@ -330,60 +305,65 @@ describe("PropertyTokenFactory & PropertyToken", function () {
       await ethers.provider.send("evm_mine");
       const balBefore = await usdc.balanceOf(buyer.address);
       await factory.refundUnagreedBuyer(1, buyer.address);
-      expect(
-        (await usdc.balanceOf(buyer.address)) - balBefore
-      ).to.equal(totalCost);
+      expect((await usdc.balanceOf(buyer.address)) - balBefore).to.equal(
+        totalCost
+      );
     });
   });
 
   it("should allow owner to end the sale early, block purchases, and allow withdrawal", async function () {
     // Step 1: Buyer agrees to disclaimer
     await factory.connect(buyer).agreeDisclaimer(1);
-  
+
     // Step 2: Buyer approves token contract to spend USDC
     const purchaseAmount = 1000n;
     const totalCost = purchaseAmount * 10n ** 6n; // since USDC has 6 decimals
     await usdc.connect(buyer).approve(token.target, totalCost);
 
-    await factory.connect(buyer).buyTokens(1, purchaseAmount)
-  
+    await factory.connect(buyer).buyTokens(1, purchaseAmount);
+
     // Step 3: Owner ends the sale early
-    await expect(factory.connect(owner).endSaleEarly(1))
-      .to.emit(token, "SaleEndedEarly");
-  
+    await expect(factory.connect(owner).endSaleEarly(1)).to.emit(
+      token,
+      "SaleEndedEarly"
+    );
+
     // Step 4: Buyer tries to buy tokens — should revert
-    await expect(factory.connect(buyer).buyTokens(1, purchaseAmount))
-      .to.be.revertedWith("Sale has ended");
-  
+    await expect(
+      factory.connect(buyer).buyTokens(1, purchaseAmount)
+    ).to.be.revertedWith("Sale has ended");
+
     // Step 5: Owner withdraws payment (should succeed, even if balance is 0)
-    await expect(factory.connect(owner).withdrawPayment(1))
-      .to.emit(token, "Withdrawn");
-  });  
+    await expect(factory.connect(owner).withdrawPayment(1)).to.emit(
+      token,
+      "Withdrawn"
+    );
+  });
 
   describe("getters", () => {
     it("returns valuation, token address & seller", async () => {
       const pre = 123n;
       // Initial valuation check
       expect(await factory.getPostMoneyValuation(1, pre)).to.equal(pre);
-    
+
       // Buyer agrees to disclaimer
       await factory.connect(buyer).agreeDisclaimer(1);
-    
+
       // Buyer approves both token and factory for purchase
       await usdc.connect(buyer).approve(token.target, pricePerToken * 10n);
       // await usdc.connect(buyer).approve(factory.target, pricePerToken * 10n);
-    
+
       // Buyer purchases 10 tokens
       await factory.connect(buyer).buyTokens(1, 10n);
-    
+
       // Final valuation check
       const want = pre + 10n; // 123 + 10 = 133 USDC (6 decimals)
       expect(await factory.getPostMoneyValuation(1, pre)).to.equal(want);
-    
+
       // // Check token address and seller
       // expect(await factory.getIPropertyToken(1)).to.equal(token.target);
       // expect(await factory.getSeller(1)).to.equal(seller.address);
-    });    
+    });
   });
 
   //

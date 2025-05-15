@@ -1,40 +1,57 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+// Compatible with OpenZeppelin Contracts ^5.0.0
+pragma solidity ^0.8.27;
 
-import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import "@openzeppelin/contracts/utils/Pausable.sol";
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC20Pausable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 
-contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
+// Custom errors
+error CallerNotSeller();
+error CallerNotPlatformAdmin();
+error CallerNotAdmin();
+
+// Interface for PropertyTokenAdmin to get admin addresses
+interface IPropertyTokenFactory {
+    function getPlatformAdmin() external view returns (address);
+    function getSigner() external view returns (address);
+}
+
+// @title Whimsy: Property Token contract 
+// @notice Contract to represent ownership of a property and control transfers
+contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using ECDSA for bytes32;
 
+    // @notice Token to be used for payments
     IERC20 public immutable paymentToken;
 
+    // @notice Toggle to require signature from SIGNER_ROLE for transfers
     bool public requireSignatureOnTransfer = true;
-    mapping(bytes32 => bool) public bufferUsed;
 
-    address public seller;
-    address public operator;
-    address public factory;
-    address public governanceContract;
-    address public whimsy;
-    bool public saleEnded = false;
-
+    // @notice Toggle to enable/disable transfers
     bool public transfersEnabled = true;
 
+    mapping(bytes32 => bool) public bufferUsed;
+
+    // Role addresses
+    address public seller;
+    address public admin;
+    address public immutable factory;
+    
+    bool public saleEnded = false;
     uint256 public tokenPrice;
     uint256 public tokensForSale;
     uint256 public targetSellerOwnership;
     uint256 public totalRaised;
     uint256 public totalReserved;
     uint256 public saleSupplySnapshot;
-    address private signer;
     uint8 public paymentTokenDecimals;
 
     uint8 public constant PERCENT_BASE = 100;
@@ -44,7 +61,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     uint8 public constant MIN_SELLER_PERCENT = 10;
     uint8 public constant MAX_SELLER_PERCENT = 30;
     uint8 public constant MAX_BUYER_PERCENT = 15;
-
     uint256 public constant AGREEMENT_TIMEOUT = 5 days;
 
     struct Reservation {
@@ -71,7 +87,6 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     event Withdrawn(uint256 amount, address to);
     event DisclaimerAgreed(address indexed buyer);
     event RefundIssued(address indexed buyer, uint256 amount);
-    event WhimsyUpdated(address indexed oldWhimsy, address indexed newWhimsy);
     event SaleEndedEarly();
     event SignatureTransfer(
         address indexed from,
@@ -81,13 +96,27 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     );
     event ETHWithdrawn(uint256 amount, address to);
 
-    modifier onlyOperator() {
-        require(msg.sender == operator, "Not authorized: operator only");
+    // @notice modifier to restrict access to seller only
+    modifier onlySeller() {
+        if (msg.sender != seller) {
+            revert CallerNotSeller();
+        }
         _;
     }
 
-    modifier onlyFactory() {
-        require(msg.sender == factory, "Only factory");
+    // @notice modifier to restrict access to platform admin only
+    modifier onlyPlatformAdmin() {
+        if (msg.sender != getPlatformAdmin()) {
+            revert CallerNotPlatformAdmin();
+        }
+        _;
+    }
+
+    // @notice modifier to restrict access to admin only
+    modifier onlyAdmin() {
+        if (msg.sender != admin) {
+            revert CallerNotAdmin();
+        }
         _;
     }
 
@@ -96,79 +125,89 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         string memory symbol_,
         uint256 initialSupply_,
         address seller_,
-        address whimsyAddress,
-        address owner_,
+        address platformAdminAddress,
+        address defaultAdmin,
         address paymentTokenAddress,
         address assignedSigner
-    ) ERC20(name_, symbol_) Ownable(owner_) {
+    ) ERC20(name_, symbol_) {
         require(seller_ != address(0), "Invalid seller");
-        require(whimsyAddress != address(0), "Invalid whimsy");
+        require(platformAdminAddress != address(0), "Invalid platformAdmin");
         require(paymentTokenAddress != address(0), "Invalid paymentToken");
 
-        whimsy = whimsyAddress;
         seller = seller_;
-        factory = owner_;
+        factory = defaultAdmin;
+        admin = defaultAdmin;
         paymentToken = IERC20(paymentTokenAddress);
-        signer = assignedSigner;
         paymentTokenDecimals = IERC20Metadata(paymentTokenAddress).decimals();
+        
         // mint the initial split
         uint256 whimsyAlloc = (initialSupply_ * WHIMSY_ALLOCATION_PERCENT) /
             PERCENT_BASE;
         uint256 sellerAlloc = initialSupply_ - whimsyAlloc;
         _mint(seller_, sellerAlloc);
-        _mint(whimsyAddress, whimsyAlloc);
+        _mint(platformAdminAddress, whimsyAlloc);
+    }
+
+    // Get the platform admin address from the factory
+    function getPlatformAdmin() public view returns (address) {
+        return IPropertyTokenFactory(factory).getPlatformAdmin();
+    }
+    
+    // Get the signer address from the factory
+    function getSigner() public view returns (address) {
+        return IPropertyTokenFactory(factory).getSigner();
+    }
+
+    // Helper functions to check if the caller has the required role
+    function isPlatformAdmin(address account) public view returns (bool) {
+        return account == getPlatformAdmin();
+    }
+
+    function isSigner(address account) public view returns (bool) {
+        return account == getSigner();
     }
 
     function decimals() public view override returns (uint8) {
         return paymentTokenDecimals;
     }
 
-    function pause() external onlyOwner {
+    /// @notice this pauses all functions that use whenNotPaused like mint and transfer
+    function pause() public onlyPlatformAdmin {
         _pause();
     }
 
-    function unpause() external onlyOwner {
+    /// @notice this unpauses all functions that use whenNotPaused like mint and transfer
+    function unpause() public onlyPlatformAdmin {
         _unpause();
     }
 
-    function setWhimsy(address newWhimsy) external onlyOwner {
-        require(newWhimsy != address(0), "Invalid address");
-        emit WhimsyUpdated(whimsy, newWhimsy);
-        whimsy = newWhimsy;
-    }
-
-    function setRequireSignatureOnTransfer(bool on) external onlyOwner {
+    function setRequireSignatureOnTransfer(bool on) external onlyPlatformAdmin {
         requireSignatureOnTransfer = on;
     }
 
-    function setOperator(address newOperator) external onlyOwner {
-        require(newOperator != address(0), "Invalid operator");
-        operator = newOperator;
-        emit OperatorUpdated(operator, newOperator);
-    }
-
-    function setFactory(address _factory) external onlyOwner {
+    function setFactory(address _factory) external onlyAdmin {
         require(_factory != address(0), "Factory cannot be zero address");
         factory = _factory;
     }
 
-    function setSigner(address assignedSigner) public onlyOwner {
-        require(assignedSigner != address(0), "Signer cannot be zero address");
-        signer = assignedSigner;
+    function setAdmin(address _admin) external onlyAdmin {
+        require(_admin != address(0), "Admin cannot be zero address");
+        admin = _admin;
     }
 
-    function toggleTransfers(bool enabled) external onlyOwner {
+    function toggleTransfers(bool enabled) external onlyPlatformAdmin {
         transfersEnabled = enabled;
         emit TransfersToggled(enabled);
     }
 
-    function updateSellerAddress(address newSeller) external onlyOwner {
+    function updateSellerAddress(address newSeller) external onlyAdmin {
         require(newSeller != address(0), "Invalid seller");
-        emit SellerAddressUpdated(seller, newSeller);
+        address oldSeller = seller;
         seller = newSeller;
+        emit SellerAddressUpdated(oldSeller, newSeller);
     }
 
-    function increaseSupply(uint256 amount) external onlyOwner {
+    function increaseSupply(uint256 amount) external onlyAdmin {
         require(tokensForSale == 0, "Can't mint during sale");
         _mint(seller, amount);
         emit SupplyIncreased(amount);
@@ -176,7 +215,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
     function withdrawPayment() external nonReentrant whenNotPaused {
         require(
-            msg.sender == owner() || msg.sender == operator,
+            msg.sender == admin || isPlatformAdmin(msg.sender),
             "Not authorized"
         );
         require(saleEnded, "Cannot withdraw during sale");
@@ -190,7 +229,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         uint256 _tokensForSale,
         uint256 _tokenPrice,
         uint256 _targetSellerOwnership
-    ) external onlyOwner whenNotPaused {
+    ) external onlyAdmin whenNotPaused {
         require(_tokenPrice > 0, "Token price > 0");
 
         uint256 currentTotal = totalSupply();
@@ -223,7 +262,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         );
     }
 
-    function agreeDisclaimerFor(address buyer) external onlyFactory {
+    function agreeDisclaimerFor(address buyer) external onlyAdmin {
         hasAgreedDisclaimer[buyer] = true;
         emit DisclaimerAgreed(buyer);
     }
@@ -231,7 +270,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     function reserveTokensFor(
         address buyer,
         uint256 amount
-    ) external onlyFactory {
+    ) external onlyAdmin {
         require(amount > 0, "Amount>0");
         require(pendingReservations[buyer].amount == 0, "Already reserved");
         require(amount <= tokensForSale - totalReserved, "Exceeds sale");
@@ -246,7 +285,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
     function refundUnagreedBuyer(
         address buyer
-    ) external onlyOwner whenNotPaused nonReentrant {
+    ) external onlyPlatformAdmin whenNotPaused nonReentrant {
         Reservation memory r = pendingReservations[buyer];
         require(
             block.timestamp >= r.timestamp + AGREEMENT_TIMEOUT,
@@ -263,7 +302,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         emit RefundIssued(buyer, r.amount);
     }
 
-    function endSaleEarly() external onlyOwner whenNotPaused {
+    function endSaleEarly() external onlyPlatformAdmin whenNotPaused {
         require(!saleEnded, "Sale already ended");
         saleEnded = true;
         emit SaleEndedEarly();
@@ -272,7 +311,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
     function buyTokensFor(
         address buyer,
         uint256 amount
-    ) external nonReentrant whenNotPaused onlyFactory {
+    ) external nonReentrant whenNotPaused onlyAdmin {
         require(!saleEnded, "Sale has ended");
         require(hasAgreedDisclaimer[buyer], "Disclaim first");
         require(amount > 0, "Amount>0");
@@ -308,19 +347,20 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         address from,
         address to,
         uint256 amount
-    ) external onlyOwner whenNotPaused {
+    ) external onlyAdmin whenNotPaused {
         require(from != address(0), "operatorTransfer: from zero address");
         require(to != address(0), "operatorTransfer: to zero address");
         _transfer(from, to, amount);
     }
 
+    /// @dev this is the new recommended way to override the transfer function 
     function _update(
         address from,
         address to,
-        uint256 amount
-    ) internal override {
-        _beforeTokenTransfer(from, to, amount);
-        super._update(from, to, amount);
+        uint256 value
+    ) internal override(ERC20, ERC20Pausable, ERC20Votes) {
+        _beforeTokenTransfer(from, to, value);
+        super._update(from, to, value);
     }
 
     function _beforeTokenTransfer(
@@ -355,7 +395,8 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         }
     }
 
-    function withdrawETH() external onlyOwner {
+    /// @notice This function can only ever deposit to the seller address
+    function withdrawETH() external onlyPlatformAdmin {
         uint256 bal = address(this).balance;
         require(bal > 0, "No ETH to withdraw");
         (bool success, ) = payable(seller).call{value: bal}("");
@@ -365,27 +406,25 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
 
     function signatureTransfer(
         bytes32 buffer,
-        bytes calldata sig,
+        bytes calldata signature,
         address to,
         uint256 amount
     ) external whenNotPaused returns (bool) {
-        // 1) make sure this buffer hasn’t been used
+        // @dev prevent replay attacks
         require(!bufferUsed[buffer], "Buffer replay");
         bufferUsed[buffer] = true;
-
-        // 2) re‑compute the message
+    
         bytes32 h = keccak256(abi.encodePacked(buffer, msg.sender, to, amount));
-        // 3) prefix it & recover
-        bytes32 ethMsg = MessageHashUtils.toEthSignedMessageHash(h);
-        address recovered = ethMsg.recover(sig);
-        require(recovered == signer, "Invalid signature");
-
-        // 4) do the transfer
+        bytes32 ethSignedMessageHash = MessageHashUtils.toEthSignedMessageHash(h);
+        address recoveredAddress = ethSignedMessageHash.recover(signature);
+        require(recoveredAddress == getSigner(), "Invalid signature");
+        
         _transfer(msg.sender, to, amount);
         emit SignatureTransfer(msg.sender, to, amount, buffer);
         return true;
     }
 
+    /// @notice transfer is overwritten to add checks exclusive to transfers
     function transfer(
         address to,
         uint256 amount
@@ -394,6 +433,7 @@ contract PropertyToken is ERC20, Ownable, ReentrancyGuard, Pausable {
         return super.transfer(to, amount);
     }
 
+    /// @notice transferFrom is overwritten to add checks exclusive to transfers
     function transferFrom(
         address from,
         address to,

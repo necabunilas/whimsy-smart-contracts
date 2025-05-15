@@ -1,7 +1,48 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// @title Whimsy: Property Token Interface
 interface IPropertyToken {
+    /*//////////////////////////////////////////////////////////////
+                               VIEWS
+    //////////////////////////////////////////////////////////////*/
+    
+    /// @notice The ERC20 token to be used for buying property tokens
+    /// @return this returns the interface to be able to call the ERC20 methods
+    function paymentToken() external view returns (IERC20);
+    
+    /// @notice Toggle to require signature from SIGNER_ROLE for transfers
+    /// @dev this is added to give the contract an option to be separated from whimsy
+    /// @return true if signature is required, false otherwise
+    function requireSignatureOnTransfer() external view returns (bool);
+
+    /// @notice Toggle to enable/disable transfers
+    /// @return true if transfers are enabled, false otherwise
+    function transfersEnabled() external view returns (bool);
+
+    /// @notice Get the seller address
+    /// @return address of the seller
+    function seller() external view returns (address);
+    
+    /// @notice Get the factory contract address
+    /// @return address of the factory
+    function factory() external view returns (address);
+    
+    /// @notice Get the admin address
+    /// @return address of the admin
+    function admin() external view returns (address);
+
+    function saleEnded() external view returns (bool);
+    function tokenPrice() external view returns (uint256);
+    function tokensForSale() external view returns (uint256);
+    function targetSellerOwnership() external view returns (uint256);
+    function totalRaised() external view returns (uint256);
+    function totalReserved() external view returns (uint256);
+    function saleSupplySnapshot() external view returns (uint256);
+    function paymentTokenDecimals() external view returns (uint8);
+
     // --- Sale ---
     function setSaleParameters(
         uint256 tokensForSale,
@@ -45,11 +86,4 @@ interface IPropertyToken {
 
     function owner() external view returns (address);
     function transferOwnership(address newOwner) external;
-
-    function tokenPrice() external view returns (uint256);
-    function tokensForSale() external view returns (uint256);
-    function targetSellerOwnership() external view returns (uint256);
-    function totalRaised() external view returns (uint256);
-    function totalReserved() external view returns (uint256);
-    function saleSupplySnapshot() external view returns (uint256);
 }
