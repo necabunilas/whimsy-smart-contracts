@@ -51,7 +51,6 @@ interface IPropertyToken {
     ) external;
     function setSigner(address assignedSigner) external; 
     function buyTokensFor(address buyer, uint256 amount) external payable;
-    function operatorTransfer(address from, address to, uint256 amount) external;
     function increaseSupply(uint256 additionalTokens) external;
     function updateSellerAddress(address newSeller) external;
     function getPostMoneyValuation(uint256 preMoneyValuation) external view returns (uint256);
@@ -86,4 +85,17 @@ interface IPropertyToken {
 
     function owner() external view returns (address);
     function transferOwnership(address newOwner) external;
+
+    function name() external view returns (string memory);
+    function symbol() external view returns (string memory);
+    function decimals() external view returns (uint8);
+    function totalSupply() external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+    function allowance(address owner, address spender) external view returns (uint256);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function paused() external view returns (bool);
+    function adminTransfer(address from, address to, uint256 amount) external;
+    function cancelReservation(address user) external;
+    function endSale() external;
 }

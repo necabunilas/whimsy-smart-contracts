@@ -3,7 +3,7 @@
 pragma solidity ^0.8.27;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ERC20Pausable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
+import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -11,39 +11,34 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
-
+import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
 // Custom errors
 error CallerNotSeller();
 error CallerNotPlatformAdmin();
 error CallerNotAdmin();
 
-// Interface for PropertyTokenAdmin to get admin addresses
-interface IPropertyTokenFactory {
-    function getPlatformAdmin() external view returns (address);
-    function getSigner() external view returns (address);
-}
 
 // @title Whimsy: Property Token contract 
 // @notice Contract to represent ownership of a property and control transfers
-contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
+contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using ECDSA for bytes32;
 
-    // @notice Token to be used for payments
+    /// @notice Token to be used for payments
     IERC20 public immutable paymentToken;
 
-    // @notice Toggle to require signature from SIGNER_ROLE for transfers
+    /// @notice Toggle to require signature from SIGNER_ROLE for transfers
     bool public requireSignatureOnTransfer = true;
 
-    // @notice Toggle to enable/disable transfers
+    /// @notice Toggle to enable/disable transfers
     bool public transfersEnabled = true;
 
+    /// @notice Prevents replay attacks
     mapping(bytes32 => bool) public bufferUsed;
 
     // Role addresses
     address public seller;
     address public admin;
-    address public immutable factory;
     
     bool public saleEnded = false;
     uint256 public tokenPrice;
@@ -55,9 +50,9 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     uint8 public paymentTokenDecimals;
 
     uint8 public constant PERCENT_BASE = 100;
-    uint8 public constant WHIMSY_ALLOCATION_PERCENT = 3;
+    uint8 public constant WHIMSY_PLATFORM_ALLOCATION_PERCENT = 3;
     uint8 public constant SELLER_ALLOCATION_PERCENT =
-        PERCENT_BASE - WHIMSY_ALLOCATION_PERCENT;
+        PERCENT_BASE - WHIMSY_PLATFORM_ALLOCATION_PERCENT;
     uint8 public constant MIN_SELLER_PERCENT = 10;
     uint8 public constant MAX_SELLER_PERCENT = 30;
     uint8 public constant MAX_BUYER_PERCENT = 15;
@@ -71,10 +66,7 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     mapping(address => bool) public hasAgreedDisclaimer;
     mapping(address => Reservation) public pendingReservations;
 
-    event OperatorUpdated(
-        address indexed oldOperator,
-        address indexed newOperator
-    );
+
     event TransfersToggled(bool enabled);
     event SaleParametersUpdated(
         uint256 tokensForSale,
@@ -87,7 +79,7 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     event Withdrawn(uint256 amount, address to);
     event DisclaimerAgreed(address indexed buyer);
     event RefundIssued(address indexed buyer, uint256 amount);
-    event SaleEndedEarly();
+    event SaleEnded();
     event SignatureTransfer(
         address indexed from,
         address indexed to,
@@ -96,7 +88,8 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     );
     event ETHWithdrawn(uint256 amount, address to);
 
-    // @notice modifier to restrict access to seller only
+    // --- Modifiers ---
+    // @notice Restricts access to seller only
     modifier onlySeller() {
         if (msg.sender != seller) {
             revert CallerNotSeller();
@@ -104,15 +97,7 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         _;
     }
 
-    // @notice modifier to restrict access to platform admin only
-    modifier onlyPlatformAdmin() {
-        if (msg.sender != getPlatformAdmin()) {
-            revert CallerNotPlatformAdmin();
-        }
-        _;
-    }
-
-    // @notice modifier to restrict access to admin only
+    // @notice Restricts access to admin only
     modifier onlyAdmin() {
         if (msg.sender != admin) {
             revert CallerNotAdmin();
@@ -125,81 +110,90 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         string memory symbol_,
         uint256 initialSupply_,
         address seller_,
-        address platformAdminAddress,
-        address defaultAdmin,
-        address paymentTokenAddress,
-        address assignedSigner
-    ) ERC20(name_, symbol_) {
+        address admin_,
+        address paymentTokenAddress
+    ) ERC20(name_, symbol_) ERC20Permit(name_) {
         require(seller_ != address(0), "Invalid seller");
-        require(platformAdminAddress != address(0), "Invalid platformAdmin");
-        require(paymentTokenAddress != address(0), "Invalid paymentToken");
+        require(admin_ != address(0), "Invalid admin");
+
+        /// @dev this checks if the payment token is valid
+        try IERC20(paymentTokenAddress).totalSupply() returns (uint256) {
+            try IERC20(paymentTokenAddress).balanceOf(address(this)) returns (uint256) {} 
+            catch {
+                revert("Invalid payment token");
+            }
+        } catch {
+            revert("Invalid payment token");
+        }
 
         seller = seller_;
-        factory = defaultAdmin;
-        admin = defaultAdmin;
+        admin = admin_;
         paymentToken = IERC20(paymentTokenAddress);
         paymentTokenDecimals = IERC20Metadata(paymentTokenAddress).decimals();
         
         // mint the initial split
-        uint256 whimsyAlloc = (initialSupply_ * WHIMSY_ALLOCATION_PERCENT) /
-            PERCENT_BASE;
-        uint256 sellerAlloc = initialSupply_ - whimsyAlloc;
+        uint256 platformAlloc = (initialSupply_ * WHIMSY_PLATFORM_ALLOCATION_PERCENT) / PERCENT_BASE;
+        uint256 sellerAlloc = initialSupply_ - platformAlloc;
         _mint(seller_, sellerAlloc);
-        _mint(platformAdminAddress, whimsyAlloc);
+        _mint(admin, platformAlloc);
     }
 
-    // Get the platform admin address from the factory
-    function getPlatformAdmin() public view returns (address) {
-        return IPropertyTokenFactory(factory).getPlatformAdmin();
-    }
-    
-    // Get the signer address from the factory
+    /// @notice Util function that returns the signer address from the factory
+    /// @dev the signer address is the same for all property tokens under the same factory
     function getSigner() public view returns (address) {
-        return IPropertyTokenFactory(factory).getSigner();
+        return IPropertyTokenAdminPartial(admin).getSigner();
     }
 
-    // Helper functions to check if the caller has the required role
-    function isPlatformAdmin(address account) public view returns (bool) {
-        return account == getPlatformAdmin();
-    }
-
+    /// @notice Returns true if the address is the signer
     function isSigner(address account) public view returns (bool) {
         return account == getSigner();
     }
 
+    /// @notice Returns the number of decimals of the payment token
     function decimals() public view override returns (uint8) {
         return paymentTokenDecimals;
     }
 
-    /// @notice this pauses all functions that use whenNotPaused like mint and transfer
-    function pause() public onlyPlatformAdmin {
-        _pause();
+
+    /// @notice Lets admin set the requireSignatureOnTransfer flag
+    /// @param isOn Whether requireSignatureOnTransfer is enabled   
+    function setRequireSignatureOnTransfer(bool isOn) external onlyAdmin {
+        requireSignatureOnTransfer = isOn;
     }
 
-    /// @notice this unpauses all functions that use whenNotPaused like mint and transfer
-    function unpause() public onlyPlatformAdmin {
-        _unpause();
-    }
-
-    function setRequireSignatureOnTransfer(bool on) external onlyPlatformAdmin {
-        requireSignatureOnTransfer = on;
-    }
-
-    function setFactory(address _factory) external onlyAdmin {
-        require(_factory != address(0), "Factory cannot be zero address");
-        factory = _factory;
-    }
-
+    /// @notice Lets admin set the admin address while ensuring that the change doesn't break the contract
+    /// @param _admin The new admin address
     function setAdmin(address _admin) external onlyAdmin {
         require(_admin != address(0), "Admin cannot be zero address");
+
+        /// @dev this check is to ensure that the transfers dont break by accident
+        if(requireSignatureOnTransfer) {
+            try IPropertyTokenAdminPartial(_admin).getSigner() {
+                // Success case - do nothing
+            } catch {
+                revert("Admin requires getSigner method. Set requireSignatureOnTransfer to false to disable requirement.");
+            }
+        } 
+
+        if(!saleEnded) {
+            try IPropertyTokenAdminPartial(_admin).callContractsBuyTokensFor(0, address(0), 0) {
+                // Success case - do nothing
+            } catch {
+                revert("Admin requires callContractsBuyTokensFor method. Set saleEnded to true to disable requirement.");
+            }
+        }
         admin = _admin;
     }
 
-    function toggleTransfers(bool enabled) external onlyPlatformAdmin {
+    /// @notice Lets admin toggle transfers
+    /// @param enabled Whether transfers are enabled
+    function toggleTransfers(bool enabled) external onlyAdmin {
         transfersEnabled = enabled;
         emit TransfersToggled(enabled);
     }
 
+    /// @notice Lets admin update the seller address
+    /// @param newSeller The new seller address
     function updateSellerAddress(address newSeller) external onlyAdmin {
         require(newSeller != address(0), "Invalid seller");
         address oldSeller = seller;
@@ -207,17 +201,16 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         emit SellerAddressUpdated(oldSeller, newSeller);
     }
 
+    /// @notice Lets admin increase the supply of the tokens when tokens for sale sellout
+    /// @param amount The amount of tokens to increase the supply by
     function increaseSupply(uint256 amount) external onlyAdmin {
         require(tokensForSale == 0, "Can't mint during sale");
         _mint(seller, amount);
         emit SupplyIncreased(amount);
     }
 
-    function withdrawPayment() external nonReentrant whenNotPaused {
-        require(
-            msg.sender == admin || isPlatformAdmin(msg.sender),
-            "Not authorized"
-        );
+    /// @notice Lets admin withdraw the payment token to the seller address
+    function withdrawPayment() external onlyAdmin nonReentrant {
         require(saleEnded, "Cannot withdraw during sale");
         uint256 bal = paymentToken.balanceOf(address(this));
         require(bal > 0, "No funds to withdraw");
@@ -225,11 +218,15 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         emit Withdrawn(bal, seller);
     }
 
+    /// @notice Sets the sale parameters for the initial sale
+    /// @param _tokensForSale The number of tokens for sale
+    /// @param _tokenPrice The price of the token in wei
+    /// @param _targetSellerOwnership The target seller ownership in percent
     function setSaleParameters(
         uint256 _tokensForSale,
         uint256 _tokenPrice,
         uint256 _targetSellerOwnership
-    ) external onlyAdmin whenNotPaused {
+    ) external onlyAdmin  {
         require(_tokenPrice > 0, "Token price > 0");
 
         uint256 currentTotal = totalSupply();
@@ -245,10 +242,10 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
                 (currentTotal * MAX_SELLER_PERCENT) / PERCENT_BASE,
             "Target <= 30%"
         );
-        require(balanceOf(seller) >= _tokensForSale, "Seller bal low");
+        require(balanceOf(seller) >= _tokensForSale, "Seller balance must be >= tokens for sale.");
         require(
             balanceOf(seller) - _tokensForSale == _targetSellerOwnership,
-            "Bad sale/tgt split"
+            "Invalid sale/target split."
         );
 
         tokensForSale = _tokensForSale;
@@ -262,20 +259,29 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         );
     }
 
+
+    /// @notice Lets admin agree to the disclaimer for a buyer. This is part of the initial sale process
+    /// @param buyer address to agree to the disclaimer for
     function agreeDisclaimerFor(address buyer) external onlyAdmin {
+        require(buyer != address(0), "agreeDisclaimerFor: buyer is zero address");
         hasAgreedDisclaimer[buyer] = true;
+
         emit DisclaimerAgreed(buyer);
     }
 
+    /// @notice Lets admin reserves tokens for a buyer during the initial sale process
+    /// @dev this function is only callable by the admin because we take payment from a third party
+    /// @param buyer address to reserve tokens for
+    /// @param amount amount of tokens to reserve
     function reserveTokensFor(
         address buyer,
         uint256 amount
     ) external onlyAdmin {
-        require(amount > 0, "Amount>0");
-        require(pendingReservations[buyer].amount == 0, "Already reserved");
-        require(amount <= tokensForSale - totalReserved, "Exceeds sale");
-
-        // pull paymentToken in advance
+        require(amount > 0, "reserveTokensFor: Amount > 0");
+        require(pendingReservations[buyer].amount == 0, "reserveTokensFor: Already reserved");
+        require(amount <= tokensForSale - totalReserved, "reserveTokensFor: Exceeds sale");
+        require(buyer != address(0), "reserveTokensFor: buyer is zero address");
+        /// @dev pull paymentToken in advance
         uint256 cost = (amount * tokenPrice) / (10 ** decimals());
         paymentToken.safeTransferFrom(buyer, address(this), cost);
 
@@ -283,91 +289,118 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         totalReserved += amount;
     }
 
-    function refundUnagreedBuyer(
-        address buyer
-    ) external onlyPlatformAdmin whenNotPaused nonReentrant {
-        Reservation memory r = pendingReservations[buyer];
+    /// @notice Cancel a user's reservation and returns their payment tokens
+    /// @notice Cannot be canceled if the user has already agreed to the disclaimer
+    /// @param user address to be refunded
+    function cancelReservation(
+        address user
+    ) external onlyAdmin  nonReentrant {
+        Reservation memory reservation = pendingReservations[user];
         require(
-            block.timestamp >= r.timestamp + AGREEMENT_TIMEOUT,
+            block.timestamp >= reservation.timestamp + AGREEMENT_TIMEOUT,
             "Too early"
         );
-        require(r.amount > 0, "No reservation");
-        require(!hasAgreedDisclaimer[buyer], "Already agreed");
+        require(reservation.amount > 0, "No reservation");
+        require(!hasAgreedDisclaimer[user], "Already agreed");
 
-        totalReserved -= r.amount;
-        delete pendingReservations[buyer];
+        totalReserved -= reservation.amount;
+        delete pendingReservations[user];
 
-        uint256 cost = (r.amount * tokenPrice) / (10 ** decimals());
-        paymentToken.safeTransfer(buyer, cost);
-        emit RefundIssued(buyer, r.amount);
+        uint256 cost = (reservation.amount * tokenPrice) / (10 ** decimals());
+        paymentToken.safeTransfer(user, cost);
+        emit RefundIssued(user, reservation.amount);
     }
 
-    function endSaleEarly() external onlyPlatformAdmin whenNotPaused {
+    /// @notice this function is used to end the sale early
+    function endSale() external onlyAdmin  {
         require(!saleEnded, "Sale already ended");
         saleEnded = true;
-        emit SaleEndedEarly();
+        emit SaleEnded();
     }
 
+    /// @notice this function is used by the admin contract to buy tokens for a buyer 
+    /// @dev this function is only callable by the admin because we take payment from a third party
+    /// @dev the amount should be in wei
+    /// @param buyer The address of the buyer
+    /// @param amountInWei The amount of tokens in wei
     function buyTokensFor(
         address buyer,
-        uint256 amount
-    ) external nonReentrant whenNotPaused onlyAdmin {
-        require(!saleEnded, "Sale has ended");
-        require(hasAgreedDisclaimer[buyer], "Disclaim first");
-        require(amount > 0, "Amount>0");
+        uint256 amountInWei
+    ) external nonReentrant  onlyAdmin {
+        require(!saleEnded, "buyTokensFor: Sale has ended.");
+        require(hasAgreedDisclaimer[buyer], "buyTokensFor: Has not agreed to disclaimer.");
+        require(amountInWei > 0, "buyTokensFor: Amount should be > 0.");
+        require(buyer != address(0), "buyTokensFor: agreeDisclaimerFor: buyer is zero address");
 
-        uint256 cost = (amount * tokenPrice) / (10 ** decimals());
+        uint256 cost = (amountInWei * tokenPrice) / (10 ** decimals());
 
-        Reservation memory r = pendingReservations[buyer];
-        if (r.amount > 0) {
-            require(amount == r.amount, "Must buy reserved");
+        Reservation memory reservation = pendingReservations[buyer];
+        if (reservation.amount > 0) {
+            require(amountInWei == reservation.amount, "Must buy reserved");
 
-            totalReserved -= amount;
+            totalReserved -= amountInWei;
             delete pendingReservations[buyer];
             // cost already paid in reserveTokensFor
         } else {
-            require(amount <= tokensForSale - totalReserved, "Exceeds sale");
+            require(amountInWei <= tokensForSale - totalReserved, "Exceeds sale");
             paymentToken.safeTransferFrom(buyer, address(this), cost);
         }
 
-        tokensForSale -= amount;
+        tokensForSale -= amountInWei;
         totalRaised += cost;
 
-        _transfer(seller, buyer, amount);
-        emit TokensPurchased(buyer, amount);
+        _transfer(seller, buyer, amountInWei);
+        emit TokensPurchased(buyer, amountInWei);
     }
 
+    /// @notice this returns the preMoneyValuation + totalRaised
+    /// @param preMoneyValuation The preMoneyValuation of the property
+    /// @return The postMoneyValuation of the property
     function getPostMoneyValuation(
         uint256 preMoneyValuation
     ) external view returns (uint256) {
         return preMoneyValuation + totalRaised;
     }
 
-    function operatorTransfer(
+    /// @notice this function is an override of most checks for the admin to transfer tokens
+    /// @dev this function is only callable by the admin
+    /// @param from The address to transfer from
+    /// @param to The address to transfer to
+    /// @param amount The amount to transfer
+    function adminTransfer(
         address from,
         address to,
         uint256 amount
-    ) external onlyAdmin whenNotPaused {
+    ) external onlyAdmin  {
         require(from != address(0), "operatorTransfer: from zero address");
         require(to != address(0), "operatorTransfer: to zero address");
         _transfer(from, to, amount);
     }
 
+    /// @notice Override for update token balances function
     /// @dev this is the new recommended way to override the transfer function 
+    /// @param from address of the sender
+    /// @param to address of the receiver
+    /// @param value amount of tokens to transfer in wei
     function _update(
         address from,
         address to,
         uint256 value
-    ) internal override(ERC20, ERC20Pausable, ERC20Votes) {
+    ) internal override(ERC20, ERC20Votes) {
         _beforeTokenTransfer(from, to, value);
         super._update(from, to, value);
     }
 
+    /// @notice Checks for balance requirements
+    /// @param from address of the sender
+    /// @param to address of the receiver
+    /// @param amount amount of tokens to transfer in wei
     function _beforeTokenTransfer(
         address from,
         address to,
         uint256 amount
     ) internal view {
+        /// @dev this makes sure transfersEnabled doesnt affect mint or burn
         require(
             transfersEnabled || from == address(0) || to == address(0),
             "Transfers are disabled"
@@ -391,12 +424,12 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
                         (snapshot * MAX_BUYER_PERCENT) / PERCENT_BASE,
                     "Buyer exceeds 15% cap"
                 );
-            }
-        }
+            } 
+        } 
     }
 
     /// @notice This function can only ever deposit to the seller address
-    function withdrawETH() external onlyPlatformAdmin {
+    function withdrawETH() external onlyAdmin {
         uint256 bal = address(this).balance;
         require(bal > 0, "No ETH to withdraw");
         (bool success, ) = payable(seller).call{value: bal}("");
@@ -404,13 +437,20 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         emit ETHWithdrawn(bal, seller);
     }
 
+    /// @notice Makes sure transfers are made through the platform only
+    /// @dev This function is redundant if requireSignatureOnTransfer is false
+    /// @param buffer The buffer from the platform that prevents replay attacks
+    /// @param signature The signature of the signer
+    /// @param to The address to transfer to
+    /// @param amount The amount to transfer
+    /// @return true if the transfer is successful
     function signatureTransfer(
         bytes32 buffer,
         bytes calldata signature,
         address to,
         uint256 amount
-    ) external whenNotPaused returns (bool) {
-        // @dev prevent replay attacks
+    ) external  returns (bool) {
+        /// @dev prevent replay attacks
         require(!bufferUsed[buffer], "Buffer replay");
         bufferUsed[buffer] = true;
     
@@ -425,6 +465,8 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     }
 
     /// @notice transfer is overwritten to add checks exclusive to transfers
+    /// @param to address of the receiver
+    /// @param amount amount of tokens to transfer in wei
     function transfer(
         address to,
         uint256 amount
@@ -434,6 +476,9 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     }
 
     /// @notice transferFrom is overwritten to add checks exclusive to transfers
+    /// @param from address of the sender
+    /// @param to address of the receiver
+    /// @param amount amount of tokens to transfer in wei
     function transferFrom(
         address from,
         address to,
@@ -443,6 +488,10 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
         return super.transferFrom(from, to, amount);
     }
 
+    function nonces(address owner) public view virtual override(ERC20Permit, Nonces) returns (uint256) {
+        return super.nonces(owner);
+    }
+
     receive() external payable {
         revert("ETH not accepted");
     }
@@ -450,4 +499,40 @@ contract PropertyToken is ERC20, ERC20Pausable, ERC20Votes, ReentrancyGuard {
     fallback() external payable {
         revert("ETH not accepted");
     }
+}
+
+// Partial Interface for PropertyTokenAdmin
+interface IPropertyTokenAdminPartial {
+    function getSigner() external view returns (address);
+    function callContractsBuyTokensFor(uint256 propertyId, address buyer, uint256 amount) external;
+    function supportsInterface(bytes4 interfaceId) external view returns (bool);
+    function callContractsPause(uint256 propertyId) external;
+    function callContractsUnpause(uint256 propertyId) external;
+    function callContractsSetRequireSignatureOnTransfer(uint256 propertyId, bool isOn) external;
+    function callContractsSetAdmin(uint256 propertyId, address _admin) external;
+    function callContractsToggleTransfers(uint256 propertyId, bool enabled) external;
+    function callContractsUpdateSellerAddress(uint256 propertyId, address newSeller) external;
+    function callContractsIncreaseSupply(uint256 propertyId, uint256 amount) external;
+    function callContractsWithdrawPayment(uint256 propertyId) external;
+    function callContractsSetSaleParameters(
+        uint256 propertyId,
+        uint256 _tokensForSale,
+        uint256 _tokenPrice,
+        uint256 _targetSellerOwnership
+    ) external;
+    function callContractsAgreeDisclaimerFor(uint256 propertyId, address buyer) external;
+    function callContractsReserveTokensFor(
+        uint256 propertyId,
+        address buyer,
+        uint256 amount
+    ) external;
+    function callContractsRefundUnagreedBuyer(uint256 propertyId, address buyer) external;
+    function callContractsEndSaleEarly(uint256 propertyId) external;
+    function callContractsAdminTransfer(
+        uint256 propertyId,
+        address from,
+        address to,
+        uint256 amount
+    ) external;
+    function callContractsWithdrawETH(uint256 propertyId) external;
 }
