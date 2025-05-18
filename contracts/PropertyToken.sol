@@ -210,7 +210,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     }
 
     /// @notice Lets admin withdraw the payment token to the seller address
-    function withdrawPayment() external onlyAdmin nonReentrant {
+    function withdrawPayment() external onlySeller nonReentrant {
         require(saleEnded, "Cannot withdraw during sale");
         uint256 bal = paymentToken.balanceOf(address(this));
         require(bal > 0, "No funds to withdraw");
@@ -349,6 +349,11 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         tokensForSale -= amountInWei;
         totalRaised += cost;
 
+        if(tokensForSale == 0) {
+            saleEnded = true;
+            emit SaleEnded();
+        }
+
         _transfer(seller, buyer, amountInWei);
         emit TokensPurchased(buyer, amountInWei);
     }
@@ -429,7 +434,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     }
 
     /// @notice This function can only ever deposit to the seller address
-    function withdrawETH() external onlyAdmin {
+    function withdrawETH() external onlySeller {
         uint256 bal = address(this).balance;
         require(bal > 0, "No ETH to withdraw");
         (bool success, ) = payable(seller).call{value: bal}("");

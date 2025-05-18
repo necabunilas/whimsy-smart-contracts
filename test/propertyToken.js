@@ -607,6 +607,214 @@ describe("PropertyToken Test", function () {
   });
 });
 
+// Governance tests
+describe("PropertyGovernance Test", function () {
+  let token, usdc, governance;
+  let owner, seller, admin, buyer, otherAccount;
+  const quorumPercentage = 25; // 25% quorum
+
+  beforeEach(async function () {
+    [owner, seller, admin, buyer, otherAccount] = await ethers.getSigners();
+
+    // Deploy Mock USDC
+    const MockERC20 = await ethers.getContractFactory("MockERC20", owner);
+    usdc = await MockERC20.deploy();
+    await usdc.waitForDeployment();
+
+    // Deploy PropertyToken
+    const Token = await ethers.getContractFactory("PropertyToken");
+    token = await Token.deploy(
+      "TestProp",
+      "TP",
+      150000, // initialSupply
+      seller.address,
+      admin.address,
+      usdc.target
+    );
+    await token.waitForDeployment();
+
+    // Deploy PropertyGovernance
+    const Governance = await ethers.getContractFactory("PropertyGovernance");
+    governance = await Governance.deploy(
+      "Test Property Governance",
+      token, // the token to use for voting
+      quorumPercentage
+    );
+    await governance.waitForDeployment();
+  });
+
+  it("initializes governance correctly", async function () {
+    expect(await governance.name()).to.equal("Test Property Governance");
+    expect(await governance.token()).to.equal(token.target);
+    expect(await governance.quorumPercentage()).to.equal(quorumPercentage);
+    expect(await governance.owner()).to.equal(owner.address);
+    expect(await governance.proposalsLength()).to.equal(0);
+  });
+
+  it("calculates quorum correctly", async function () {
+    const totalSupply = await token.totalSupply();
+    const expectedQuorum = (totalSupply * BigInt(quorumPercentage)) / 100n;
+    expect(await governance.quorum()).to.equal(expectedQuorum);
+  });
+
+  it("allows token holders to create proposals", async function () {
+    // Seller has tokens by default
+    const description = "Test Proposal";
+
+    // Only token holders can create proposals
+    await expect(
+      governance.connect(buyer).createProposal(description)
+    ).to.be.revertedWith("Must own tokens to propose");
+
+    // Seller should be able to create a proposal
+    await governance.connect(seller).createProposal(description);
+
+    // Check proposal details
+    const proposalId = 0;
+    const proposal = await governance.getProposal(proposalId);
+
+    expect(proposal.description).to.equal(description);
+    expect(proposal.yesVotes).to.equal(0);
+    expect(proposal.noVotes).to.equal(0);
+    expect(proposal.finalized).to.be.false;
+
+    // Should emit a ProposalCreated event
+    const filter = governance.filters.ProposalCreated();
+    const events = await governance.queryFilter(filter);
+    expect(events.length).to.equal(1);
+    expect(events[0].args.proposalId).to.equal(proposalId);
+    expect(events[0].args.description).to.equal(description);
+  });
+
+  it("allows token holders to vote on proposals", async function () {
+    // Create a proposal first
+    await governance.connect(seller).createProposal("Test Voting Proposal");
+    const proposalId = 0;
+
+    // Must wait for votingDelay to pass
+    await ethers.provider.send("evm_increaseTime", [1 * 24 * 60 * 60 + 1]); // 1 day + 1 second
+    await ethers.provider.send("evm_mine");
+
+    // Admin and seller have tokens, so they should be able to vote
+    await governance.connect(admin).voteFor(admin.address, proposalId, true); // Yes vote
+    await governance.connect(seller).voteFor(seller.address, proposalId, false); // No vote
+
+    // Cannot vote if you don't have tokens
+    await expect(
+      governance.connect(buyer).voteFor(buyer.address, proposalId, true)
+    ).to.be.revertedWith("No voting power");
+
+    // Cannot vote twice
+    await expect(
+      governance.connect(admin).voteFor(admin.address, proposalId, true)
+    ).to.be.revertedWith("Already voted");
+
+    // Check vote counts
+    const proposal = await governance.getProposal(proposalId);
+
+    const adminBalance = await token.balanceOf(admin.address);
+    const sellerBalance = await token.balanceOf(seller.address);
+
+    expect(proposal.yesVotes).to.equal(adminBalance);
+    expect(proposal.noVotes).to.equal(sellerBalance);
+  });
+
+  it("finalizes proposals after voting period ends", async function () {
+    // Create a proposal
+    await governance
+      .connect(seller)
+      .createProposal("Proposal for Finalization");
+    const proposalId = 0;
+
+    // Skip to voting period
+    await ethers.provider.send("evm_increaseTime", [1 * 24 * 60 * 60 + 1]); // 1 day + 1 second
+    await ethers.provider.send("evm_mine");
+
+    // Cast votes
+    await governance.connect(admin).voteFor(admin.address, proposalId, true); // Yes vote
+    await governance.connect(seller).voteFor(seller.address, proposalId, false); // No vote
+
+    // Cannot finalize during active voting
+    await expect(
+      governance.connect(owner).finalizeProposal(proposalId)
+    ).to.be.revertedWithCustomError(governance, "VotingStillActive");
+
+    // Skip to after voting period
+    await ethers.provider.send("evm_increaseTime", [7 * 24 * 60 * 60 + 1]); // 7 days + 1 second
+    await ethers.provider.send("evm_mine");
+
+    // Now finalization should work
+    await governance.connect(owner).finalizeProposal(proposalId);
+
+    // Check proposal status
+    const proposal = await governance.getProposal(proposalId);
+    expect(proposal.finalized).to.be.true;
+
+    // Cannot finalize twice
+    await expect(
+      governance.connect(owner).finalizeProposal(proposalId)
+    ).to.be.revertedWithCustomError(governance, "ProposalAlreadyFinalized");
+  });
+
+  it("enforces quorum requirements for proposal passing", async function () {
+    // Create a proposal
+    await governance.connect(seller).createProposal("Quorum Test Proposal");
+    const proposalId = 0;
+
+    // Give tokens to buyer so they can vote
+    const tokenAmount = 10000; // A small amount that won't achieve quorum
+    await token
+      .connect(admin)
+      .adminTransfer(seller.address, buyer.address, tokenAmount);
+
+    // Skip to voting period
+    await ethers.provider.send("evm_increaseTime", [1 * 24 * 60 * 60 + 1]);
+    await ethers.provider.send("evm_mine");
+
+    // Only buyer votes yes (not enough for quorum)
+    await governance.connect(buyer).voteFor(buyer.address, proposalId, true);
+
+    // Skip to after voting period
+    await ethers.provider.send("evm_increaseTime", [7 * 24 * 60 * 60 + 1]);
+    await ethers.provider.send("evm_mine");
+
+    // Finalize proposal
+    await governance.connect(owner).finalizeProposal(proposalId);
+
+    // Check if ProposalFinalized event was emitted with the correct parameters
+    const filter = governance.filters.ProposalFinalized();
+    const events = await governance.queryFilter(filter);
+    expect(events.length).to.equal(1);
+    expect(events[0].args.proposalId).to.equal(proposalId);
+    expect(events[0].args.passed).to.be.false; // Should fail due to not meeting quorum
+  });
+
+  it("handles ownership transfer correctly", async function () {
+    // Only owner can transfer ownership
+    await expect(
+      governance.connect(buyer).transferOwnership(otherAccount.address)
+    ).to.be.revertedWithCustomError(governance, "CallerNotOwner");
+
+    // Cannot transfer to zero address
+    await expect(
+      governance.connect(owner).transferOwnership(ethers.ZeroAddress)
+    ).to.be.revertedWith("New owner is the zero address");
+
+    // Transfer ownership
+    await governance.connect(owner).transferOwnership(admin.address);
+    expect(await governance.owner()).to.equal(admin.address);
+
+    // Old owner no longer has permission
+    await expect(
+      governance.connect(owner).transferOwnership(seller.address)
+    ).to.be.revertedWithCustomError(governance, "CallerNotOwner");
+
+    // New owner can transfer ownership
+    await governance.connect(admin).transferOwnership(seller.address);
+    expect(await governance.owner()).to.equal(seller.address);
+  });
+});
+
 // Helper contract for signature transfer testing
 describe("Mock PropertyTokenAdmin for signature tests", function () {
   it("deploys successfully", async function () {
