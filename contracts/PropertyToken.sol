@@ -46,7 +46,6 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     uint256 public targetSellerOwnership;
     uint256 public totalRaised;
     uint256 public totalReserved;
-    uint256 public saleSupplySnapshot;
     uint8 public paymentTokenDecimals;
 
     uint8 public constant PERCENT_BASE = 100;
@@ -149,11 +148,6 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         return account == getSigner();
     }
 
-    /// @notice Returns the number of decimals of the payment token
-    function decimals() public view override returns (uint8) {
-        return paymentTokenDecimals;
-    }
-
 
     /// @notice Lets admin set the requireSignatureOnTransfer flag
     /// @param isOn Whether requireSignatureOnTransfer is enabled   
@@ -202,6 +196,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     }
 
     /// @notice Lets admin increase the supply of the tokens when tokens for sale sellout
+    /// @dev this does not increase tokensForSale
     /// @param amount The amount of tokens to increase the supply by
     function increaseSupply(uint256 amount) external onlyAdmin {
         require(tokensForSale == 0, "Can't mint during sale");
@@ -228,18 +223,15 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         uint256 _targetSellerOwnership
     ) external onlyAdmin  {
         require(_tokenPrice > 0, "Token price > 0");
-
-        uint256 currentTotal = totalSupply();
-        saleSupplySnapshot = currentTotal;
-
+        
         require(
             _targetSellerOwnership >=
-                (currentTotal * MIN_SELLER_PERCENT) / PERCENT_BASE,
+                (totalSupply() * MIN_SELLER_PERCENT) / PERCENT_BASE,
             "Target >= 10%"
         );
         require(
             _targetSellerOwnership <=
-                (currentTotal * MAX_SELLER_PERCENT) / PERCENT_BASE,
+                (totalSupply() * MAX_SELLER_PERCENT) / PERCENT_BASE,
             "Target <= 30%"
         );
         require(balanceOf(seller) >= _tokensForSale, "Seller balance must be >= tokens for sale.");
@@ -282,7 +274,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         require(amount <= tokensForSale - totalReserved, "reserveTokensFor: Exceeds sale");
         require(buyer != address(0), "reserveTokensFor: buyer is zero address");
         /// @dev pull paymentToken in advance
-        uint256 cost = (amount * tokenPrice) / (10 ** decimals());
+        uint256 cost = (amount * tokenPrice) / (10 ** paymentTokenDecimals);
         paymentToken.safeTransferFrom(buyer, address(this), cost);
 
         pendingReservations[buyer] = Reservation(amount, block.timestamp);
@@ -306,7 +298,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         totalReserved -= reservation.amount;
         delete pendingReservations[user];
 
-        uint256 cost = (reservation.amount * tokenPrice) / (10 ** decimals());
+        uint256 cost = (reservation.amount * tokenPrice) / (10 ** paymentTokenDecimals);
         paymentToken.safeTransfer(user, cost);
         emit RefundIssued(user, reservation.amount);
     }
@@ -332,7 +324,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         require(amountInWei > 0, "buyTokensFor: Amount should be > 0.");
         require(buyer != address(0), "buyTokensFor: agreeDisclaimerFor: buyer is zero address");
 
-        uint256 cost = (amountInWei * tokenPrice) / (10 ** decimals());
+        uint256 cost = (amountInWei * tokenPrice) / (10 ** paymentTokenDecimals);
 
         Reservation memory reservation = pendingReservations[buyer];
         if (reservation.amount > 0) {
@@ -416,18 +408,15 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
                 uint256 afterBalance = balanceOf(seller) - amount;
                 require(
                     afterBalance >= targetSellerOwnership,
-                    "Seller must retain minimum ownership"
+                    "Seller must retain minimum ownership."
                 );
             }
 
             if (to != seller) {
-                uint256 snapshot = saleSupplySnapshot == 0
-                    ? totalSupply()
-                    : saleSupplySnapshot;
                 require(
                     balanceOf(to) + amount <=
-                        (snapshot * MAX_BUYER_PERCENT) / PERCENT_BASE,
-                    "Buyer exceeds 15% cap"
+                        (totalSupply() * MAX_BUYER_PERCENT) / PERCENT_BASE,
+                    "Buyer exceeds maximum buyer percentage."
                 );
             } 
         } 
