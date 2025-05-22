@@ -12,17 +12,17 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
+
 // Custom errors
 error CallerNotSeller();
 error CallerNotPlatformAdmin();
 error CallerNotAdmin();
 
-
 // @title Whimsy: Property Token contract 
 // @notice Contract to represent ownership of a property and control transfers
 contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
-    using SafeERC20 for IERC20;
     using ECDSA for bytes32;
+    using SafeERC20 for IERC20;
 
     /// @notice Token to be used for payments
     IERC20 public immutable paymentToken;
@@ -62,7 +62,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         uint256 timestamp;
     }
 
-    mapping(address => bool) public hasAgreedDisclaimer;
+    
     mapping(address => Reservation) public pendingReservations;
 
 
@@ -76,9 +76,10 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     event SupplyIncreased(uint256 additionalTokens);
     event SellerAddressUpdated(address oldSeller, address newSeller);
     event Withdrawn(uint256 amount, address to);
-    event DisclaimerAgreed(address indexed buyer);
+    
     event RefundIssued(address indexed buyer, uint256 amount);
     event SaleEnded();
+    event SaleStatusUpdated(bool isSaleEnded);
     event SignatureTransfer(
         address indexed from,
         address indexed to,
@@ -170,10 +171,13 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         } 
 
         if(!saleEnded) {
-            try IPropertyTokenAdminPartial(_admin).callContractsBuyTokensFor(0, address(0), 0) {
-                // Success case - do nothing
+            // Instead of checking for specific function, check if admin supports property token calls
+            try IPropertyTokenAdminPartial(_admin).supportsPropertyTokenCalls() returns (bool supported) {
+                if (!supported) {
+                    revert("Admin must support property token calls");
+                }
             } catch {
-                revert("Admin requires callContractsBuyTokensFor method. Set saleEnded to true to disable requirement.");
+                revert("Admin must support property token calls");
             }
         }
         admin = _admin;
@@ -209,6 +213,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         require(saleEnded, "Cannot withdraw during sale");
         uint256 bal = paymentToken.balanceOf(address(this));
         require(bal > 0, "No funds to withdraw");
+
         paymentToken.safeTransfer(seller, bal);
         emit Withdrawn(bal, seller);
     }
@@ -252,16 +257,7 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
     }
 
 
-    /// @notice Lets admin agree to the disclaimer for a buyer. This is part of the initial sale process
-    /// @param buyer address to agree to the disclaimer for
-    function agreeDisclaimerFor(address buyer) external onlyAdmin {
-        require(buyer != address(0), "agreeDisclaimerFor: buyer is zero address");
-        hasAgreedDisclaimer[buyer] = true;
-
-        emit DisclaimerAgreed(buyer);
-    }
-
-    /// @notice Lets admin reserves tokens for a buyer during the initial sale process
+    /// @notice reserves tokens until web2 transaction is processed
     /// @dev this function is only callable by the admin because we take payment from a third party
     /// @param buyer address to reserve tokens for
     /// @param amount amount of tokens to reserve
@@ -270,19 +266,16 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         uint256 amount
     ) external onlyAdmin {
         require(amount > 0, "reserveTokensFor: Amount > 0");
-        require(pendingReservations[buyer].amount == 0, "reserveTokensFor: Already reserved");
-        require(amount <= tokensForSale - totalReserved, "reserveTokensFor: Exceeds sale");
-        require(buyer != address(0), "reserveTokensFor: buyer is zero address");
-        /// @dev pull paymentToken in advance
-        uint256 cost = (amount * tokenPrice) / (10 ** paymentTokenDecimals);
-        paymentToken.safeTransferFrom(buyer, address(this), cost);
+        require(pendingReservations[buyer].amount == 0, "reserveTokensFor: Only one reservation per address.");
+        require(amount <= tokensForSale - totalReserved, "reserveTokensFor: Not enough tokens for sale.");
+        require(buyer != address(0), "reserveTokensFor: Buyer is zero address");
 
         pendingReservations[buyer] = Reservation(amount, block.timestamp);
         totalReserved += amount;
     }
 
     /// @notice Cancel a user's reservation and returns their payment tokens
-    /// @notice Cannot be canceled if the user has already agreed to the disclaimer
+    
     /// @param user address to be refunded
     function cancelReservation(
         address user
@@ -293,26 +286,24 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
             "Too early"
         );
         require(reservation.amount > 0, "No reservation");
-        require(!hasAgreedDisclaimer[user], "Already agreed");
 
         totalReserved -= reservation.amount;
         delete pendingReservations[user];
+  
 
-        uint256 cost = (reservation.amount * tokenPrice) / (10 ** paymentTokenDecimals);
-        paymentToken.safeTransfer(user, cost);
         emit RefundIssued(user, reservation.amount);
     }
 
-    /// @notice this function is used to end the sale early
-    function endSale() external onlyAdmin  {
-        require(!saleEnded, "Sale already ended");
-        saleEnded = true;
-        emit SaleEnded();
+    /// @notice this function is used to set the sale status
+    function setIsSaleEnded(bool isSaleEnded) external onlyAdmin  {
+        saleEnded = isSaleEnded;
+        emit SaleStatusUpdated(isSaleEnded);
     }
 
     /// @notice this function is used by the admin contract to buy tokens for a buyer 
     /// @dev this function is only callable by the admin because we take payment from a third party
     /// @dev the amount should be in wei
+    /// @dev it is assumed that the payment is verified by the backend
     /// @param buyer The address of the buyer
     /// @param amountInWei The amount of tokens in wei
     function buyTokensFor(
@@ -320,20 +311,20 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
         uint256 amountInWei
     ) external nonReentrant  onlyAdmin {
         require(!saleEnded, "buyTokensFor: Sale has ended.");
-        require(hasAgreedDisclaimer[buyer], "buyTokensFor: Has not agreed to disclaimer.");
         require(amountInWei > 0, "buyTokensFor: Amount should be > 0.");
-        require(buyer != address(0), "buyTokensFor: agreeDisclaimerFor: buyer is zero address");
+        require(buyer != address(0), "buyTokensFor: buyer is zero address");
 
         uint256 cost = (amountInWei * tokenPrice) / (10 ** paymentTokenDecimals);
-
+        
         Reservation memory reservation = pendingReservations[buyer];
+
+        /// @dev if the buyer has a reservation we assume the payment is already received
         if (reservation.amount > 0) {
             require(amountInWei == reservation.amount, "Must buy reserved");
-
             totalReserved -= amountInWei;
             delete pendingReservations[buyer];
-            // cost already paid in reserveTokensFor
         } else {
+
             require(amountInWei <= tokensForSale - totalReserved, "Exceeds sale");
             paymentToken.safeTransferFrom(buyer, address(this), cost);
         }
@@ -498,35 +489,21 @@ contract PropertyToken is ERC20, ERC20Permit, ERC20Votes, ReentrancyGuard {
 // Partial Interface for PropertyTokenAdmin
 interface IPropertyTokenAdminPartial {
     function getSigner() external view returns (address);
-    function callContractsBuyTokensFor(uint256 propertyId, address buyer, uint256 amount) external;
     function supportsInterface(bytes4 interfaceId) external view returns (bool);
-    function callContractsPause(uint256 propertyId) external;
-    function callContractsUnpause(uint256 propertyId) external;
-    function callContractsSetRequireSignatureOnTransfer(uint256 propertyId, bool isOn) external;
-    function callContractsSetAdmin(uint256 propertyId, address _admin) external;
-    function callContractsToggleTransfers(uint256 propertyId, bool enabled) external;
-    function callContractsUpdateSellerAddress(uint256 propertyId, address newSeller) external;
-    function callContractsIncreaseSupply(uint256 propertyId, uint256 amount) external;
-    function callContractsWithdrawPayment(uint256 propertyId) external;
-    function callContractsSetSaleParameters(
-        uint256 propertyId,
-        uint256 _tokensForSale,
-        uint256 _tokenPrice,
-        uint256 _targetSellerOwnership
-    ) external;
-    function callContractsAgreeDisclaimerFor(uint256 propertyId, address buyer) external;
-    function callContractsReserveTokensFor(
-        uint256 propertyId,
-        address buyer,
-        uint256 amount
-    ) external;
-    function callContractsRefundUnagreedBuyer(uint256 propertyId, address buyer) external;
-    function callContractsEndSaleEarly(uint256 propertyId) external;
-    function callContractsAdminTransfer(
-        uint256 propertyId,
-        address from,
-        address to,
-        uint256 amount
-    ) external;
-    function callContractsWithdrawETH(uint256 propertyId) external;
+    
+    /**
+     * @notice Checks if the admin supports property token calls
+     * @return True if the admin supports property token calls
+     */
+    function supportsPropertyTokenCalls() external view returns (bool);
+    
+    /**
+     * @notice Call any function on a property token
+     * @param propertyId The ID of the property token
+     * @param data The calldata to forward to the property token
+     * @return success Whether the call was successful
+     * @return result The return data from the call
+     */
+    function callPropertyToken(uint256 propertyId, bytes calldata data) 
+        external returns (bool success, bytes memory result);
 }

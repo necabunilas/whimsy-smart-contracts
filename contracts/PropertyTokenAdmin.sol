@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity ^0.8.27;
 
-import "@openzeppelin/contracts/utils/Pausable.sol";
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+import "./interfaces/IPropertyTokenFactory.sol";
 import "./interfaces/IPropertyToken.sol";
-import "./PropertyToken.sol";
-import "@openzeppelin/contracts/access/AccessControl.sol";
-
+import "hardhat/console.sol";
 // Custom errors
 error Unauthorized();
 error CallerNotContractAdmin();
-// error CallerNotPlatformAdmin() is defined in PropertyToken.sol
+error CallFailed(bytes reason);
+error CallerNotOperator();
 
-contract PropertyTokenAdmin is Pausable {
+contract PropertyTokenAdmin {
     address[] public propertyTokens;
     uint8 private constant PCT_BASE = 100;
     uint8 private constant WHIMSY_PCT = 3;
@@ -24,21 +23,28 @@ contract PropertyTokenAdmin is Pausable {
     /// @notice the admin of the contract
     address public contractAdmin;
     /// @notice account used in the backend to call property contract functions
-    address public platformAdmin;
+    address public operator;
     /// @notice account's signatures used to keep transfers done only through the platform
     address public signer;
+    /// @notice the factory contract address
+    address public propertyTokenFactory;
 
     event NewProperty(uint256 indexed propertyId, address tokenAddress);
-    event PlatformAdminUpdated(address indexed oldAdmin, address indexed newAdmin);
+    event OperatorUpdated(address indexed oldOperator, address indexed newOperator);
     event SignerUpdated(address indexed oldSigner, address indexed newSigner);
-    event ContractAdminUpdated(address indexed oldAdmin, address indexed newAdmin);
     event Clawback(
         uint256 indexed propertyId,
         address indexed tokenOwner,
         uint256 amount
     );
+
+    event PropertyTokenCallExecuted(
+        uint256 indexed propertyId,
+        bytes4 indexed selector,
+        bool success
+    );
     
-    // @notice modifier to restrict access to admin only
+    // @notice modifier to restrict access to contract admin only
     modifier onlyContractAdmin() {
         if (msg.sender != contractAdmin) {
             revert CallerNotContractAdmin();
@@ -46,30 +52,14 @@ contract PropertyTokenAdmin is Pausable {
         _;
     }
     
-    // @notice modifier to restrict access to platform admin only
-    modifier onlyPlatformAdmin() {
-        if (msg.sender != platformAdmin) {
-            revert CallerNotPlatformAdmin();
+    // @notice modifier to restrict access to operator only
+    modifier onlyOperator() {
+        if (msg.sender != operator) {
+            revert CallerNotOperator();
         }
         _;
     }
-
-    constructor(
-        address _platformAdmin,
-        address paymentTokenAddress
-    ) {
-        require(_platformAdmin != address(0), "Factory: zero admin");
-        require(
-            paymentTokenAddress != address(0),
-            "Factory: zero paymentToken"
-        );
-        
-        contractAdmin = msg.sender;
-        platformAdmin = _platformAdmin;
-        signer = msg.sender; // Default signer is the contract deployer
-        paymentToken = paymentTokenAddress;
-        propertyTokens.push(address(0));
-    }
+    
 
     modifier validProperty(uint256 propertyId) {
         require(
@@ -82,6 +72,25 @@ contract PropertyTokenAdmin is Pausable {
         );
         _;
     }
+    constructor(
+        address _operator,
+        address paymentTokenAddress,
+        address _propertyTokenFactory
+    ) {
+        require(_operator != address(0), "Factory: zero operator");
+        require(
+            paymentTokenAddress != address(0),
+            "Factory: zero paymentToken"
+        );
+        
+        contractAdmin = msg.sender;
+        operator = _operator;
+        signer = msg.sender; // Default signer is the contract deployer
+        paymentToken = paymentTokenAddress;
+        propertyTokens.push(address(0));
+        propertyTokenFactory = _propertyTokenFactory;
+    }
+
 
     /// @notice Deploy a new property token contract
     /// @param name the name of the property token
@@ -98,9 +107,11 @@ contract PropertyTokenAdmin is Pausable {
         address seller,
         uint256 targetSellerOwnership,
         uint256 tokenPrice // in wei
-    ) external onlyPlatformAdmin returns (address) {
+    ) external onlyOperator returns (address) {
         require(seller != address(0), "Factory: zero seller");
         require(tokenPrice > 0, "Factory: price zero");
+
+
         require(
             targetSellerOwnership >= (initialSupply * 10) / PCT_BASE &&
                 targetSellerOwnership <= (initialSupply * 30) / PCT_BASE,
@@ -108,14 +119,16 @@ contract PropertyTokenAdmin is Pausable {
         );
 
         // 1) deploy
-        PropertyToken newPropertyToken = new PropertyToken(
+        address newPropertyTokenAddress = IPropertyTokenFactory(propertyTokenFactory).deployPropertyToken(
             name,
             symbol,
             initialSupply,
             seller,
-            address(this), // Admin is this contract
+            address(this),
             paymentToken  // Use payment token address from constructor
         );
+
+        IPropertyToken newPropertyToken = IPropertyToken(newPropertyTokenAddress);
 
         // 2) compute sale allocation
         uint256 whimsyAlloc = (initialSupply * WHIMSY_PCT) / PCT_BASE;
@@ -134,13 +147,13 @@ contract PropertyTokenAdmin is Pausable {
         return address(newPropertyToken);
     }
 
-    function setPlatformAdmin(
-        address newAdmin
+    function setOperator(
+        address newOperator
     ) external onlyContractAdmin {
-        require(newAdmin != address(0), "Factory: zero address");
-        address oldAdmin = platformAdmin;
-        platformAdmin = newAdmin;
-        emit PlatformAdminUpdated(oldAdmin, newAdmin);
+        require(newOperator != address(0), "Factory: zero address");
+        address oldOperator = operator;
+        operator = newOperator;
+        emit OperatorUpdated(oldOperator, newOperator);
     }
 
     function setSigner(address assignedSigner) public onlyContractAdmin {
@@ -149,35 +162,32 @@ contract PropertyTokenAdmin is Pausable {
         signer = assignedSigner;
         emit SignerUpdated(oldSigner, assignedSigner);
     }
-    
-    function setAdmin(uint256 propertyId, address newAdmin) external onlyContractAdmin validProperty(propertyId) {
-        require(newAdmin != address(0), "Factory: zero admin");
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.adminTransfer(address(0), newAdmin, 0);
-    }
-    
-    // Essential functions for testing
+
     function getSigner() external view returns (address) {
         return signer;
     }
     
-    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
-        return
-            interfaceId == type(IPropertyToken).interfaceId ||
-            interfaceId == this.supportsInterface.selector;
-    }
-}
 
-contract PropertyTokenAdminExtended is PropertyTokenAdmin {
-    constructor(
-        address _platformAdmin,
-        address paymentTokenAddress
-    ) PropertyTokenAdmin(_platformAdmin, paymentTokenAddress) {
+    function supportsPropertyTokenCalls() external pure returns (bool) {
+        return true;
+    }
+
+    function getPropertyToken(uint256 pid) external view virtual validProperty(pid) returns (address) {
+        return propertyTokens[pid];
+    }
+    
+    function getTokenCount() external view virtual returns (uint256) {
+        // Subtract 1 to account for the dummy address at index 0
+        return propertyTokens.length - 1;
+    }
+
+    function getOperator() external view virtual returns (address) {
+        return operator;
     }
     
     function registerExternalProperty(
         address tokenAddress
-    ) external onlyContractAdmin {
+    ) external onlyOperator {
         require(tokenAddress != address(0), "Factory: zero token");
         
         propertyTokens.push(tokenAddress);
@@ -186,134 +196,43 @@ contract PropertyTokenAdminExtended is PropertyTokenAdmin {
         emit NewProperty(id, tokenAddress);
     }
     
-    function clawback(
-        uint256 propertyId,
-        address tokenOwner
-    ) external onlyContractAdmin validProperty(propertyId) {
-        require(tokenOwner != address(0), "Factory: zero owner");
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        uint256 bal = token.balanceOf(tokenOwner);
-        require(bal > 0, "Factory: no tokens");
-
-        token.adminTransfer(tokenOwner, contractAdmin, bal);
-        emit Clawback(propertyId, tokenOwner, bal);
-    }
-    
-    // Implementation of accessor functions needed for tests
-    
-    function agreeDisclaimer(uint256 propertyId) external validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.agreeDisclaimerFor(msg.sender);
-    }
-
-    function setSaleParameters(
+    function callPropertyToken(
         uint256 propertyId, 
-        uint256 tokensForSale, 
-        uint256 tokenPrice, 
-        uint256 targetSellerOwnership
-    ) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.setSaleParameters(tokensForSale, tokenPrice, targetSellerOwnership);
-    }
+        bytes calldata data
+    ) 
+        external 
+        validProperty(propertyId) 
+        returns (bool success, bytes memory result) 
+    {
+        // Only contract admin or operator can make calls
+        require(
+            msg.sender == contractAdmin || msg.sender == operator,
+            "Not authorized"
+        );
 
-    function mintMoreSupply(uint256 propertyId, uint256 amount) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.increaseSupply(amount);
-    }
-
-    function updateSellerAddress(uint256 propertyId, address newSeller) external validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
+        address tokenAddress = propertyTokens[propertyId];
+        bytes4 selector;
         
-        // Only seller, platform admin or contract admin can update the seller address
-        if (
-            msg.sender != token.seller() && 
-            msg.sender != platformAdmin && 
-            msg.sender != contractAdmin
-        ) {
-            revert Unauthorized();
+        // Extract function selector from data
+        if (data.length >= 4) {
+            selector = bytes4(data[:4]);
         }
         
-        token.updateSellerAddress(newSeller);
-    }
-
-    function toggleTokenTransfers(uint256 propertyId, bool enabled) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.toggleTransfers(enabled);
-    }
-
-    function pauseToken(uint256 propertyId) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.pause();
-    }
-
-    function unpauseToken(uint256 propertyId) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.unpause();
-    }
-
-    function withdrawPayment(uint256 propertyId) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.withdrawPayment();
-    }
-
-    function reserveTokens(uint256 propertyId, uint256 amount) external validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.reserveTokensFor(msg.sender, amount);
-    }
-
-    function buyTokens(uint256 propertyId, uint256 amount) external validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.buyTokensFor(msg.sender, amount);
-    }
-
-    function refundUnagreedBuyer(uint256 propertyId, address buyer) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.cancelReservation(buyer);
-    }
-
-    function getPostMoneyValuation(uint256 propertyId, uint256 preMoneyValuation) external view validProperty(propertyId) returns (uint256) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        return token.getPostMoneyValuation(preMoneyValuation);
-    }
-
-    function endSale(uint256 propertyId) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.endSale();
-    }
-
-    function endSaleEarly(uint256 propertyId) external onlyPlatformAdmin validProperty(propertyId) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        token.endSale();
-    }
-    
-    function getSeller(uint256 propertyId) external view validProperty(propertyId) returns (address) {
-        IPropertyToken token = IPropertyToken(propertyTokens[propertyId]);
-        return token.seller();
-    }
-    
-    // Getter functions
-    function getPropertyToken(uint256 pid) external view validProperty(pid) returns (address) {
-        return propertyTokens[pid];
-    }
-    
-    function getTokenCount() external view returns (uint256) {
-        // Subtract 1 to account for the dummy address at index 0
-        return propertyTokens.length - 1;
-    }
-
-    function getPlatformAdmin() external view returns (address) {
-        return platformAdmin;
-    }
-
-    function getAdmin() external view returns (address) {
-        return contractAdmin;
-    }
-    
-    function pause() external onlyPlatformAdmin {
-        _pause();
-    }
-    
-    function unpause() external onlyPlatformAdmin {
-        _unpause();
+        // Forward the call to the property token
+        (success, result) = tokenAddress.call(data);
+        
+        // Emit event with the result
+        emit PropertyTokenCallExecuted(propertyId, selector, success);
+        
+        // If call failed, revert with the reason
+        if (!success) {
+            if (result.length > 0) {
+                // Extract revert reason if available
+        
+                revert CallFailed(result);
+            } else {
+                revert("Call to property token failed");
+            }
+        }
     }
 }
