@@ -9,6 +9,7 @@ import {
   PropertyTokenFactory__factory,
   PropertyTokenFactory,
   PropertyToken,
+  PropertyToken__factory,
 } from "../typechain-types";
 
 // Utils
@@ -33,8 +34,6 @@ async function callTokenFunctionUsingTokenAdmin(
 }
 
 describe("PropertyToken Test", function () {
-  const USDC_DECIMALS = 6;
-  const PROPERTY_TOKEN_DECIMALS = 18;
   let token;
   let usdcContract: MockERC20;
   let owner: Signer,
@@ -47,7 +46,12 @@ describe("PropertyToken Test", function () {
     buyer3: Signer,
     buyer4: Signer,
     buyer5: Signer,
-    signer: Signer;
+    signer: Signer,
+    externalPropertyTokenFactory: PropertyToken__factory,
+    externalTokenInitialAdmin: Signer;
+  let externalToken: PropertyToken;
+  const USDC_DECIMALS = 6;
+  const PROPERTY_TOKEN_DECIMALS = 18;
   const PROPERTY_TOKEN_NAME = "TestProp";
   const PROPERTY_TOKEN_SYMBOL = "TP";
   const PROPERTY_TOKEN_INITIAL_SUPPLY = ethers.parseUnits(
@@ -58,6 +62,8 @@ describe("PropertyToken Test", function () {
     "30",
     PROPERTY_TOKEN_DECIMALS
   );
+
+  const EXTERNAL_TOKEN_NAME = "ExternalToken";
   const PROPERTY_TOKEN_TOKEN_PRICE = ethers.parseUnits("1", USDC_DECIMALS);
   let tokenAdminContract: PropertyTokenAdmin;
 
@@ -74,6 +80,7 @@ describe("PropertyToken Test", function () {
       buyer3,
       buyer4,
       buyer5,
+      externalTokenInitialAdmin,
     ] = await ethers.getSigners();
 
     // Deploy Mock USDC
@@ -108,6 +115,20 @@ describe("PropertyToken Test", function () {
     await propertyTokenFactory
       .connect(admin)
       .setPropertyTokenAdminAddress(await tokenAdminContract.getAddress());
+
+    const externalTokenFactory: PropertyToken__factory =
+      await ethers.getContractFactory("PropertyToken");
+
+    externalToken = await externalTokenFactory
+      .connect(admin)
+      .deploy(
+        "ExternalToken",
+        "ET",
+        PROPERTY_TOKEN_INITIAL_SUPPLY,
+        newSeller,
+        externalTokenInitialAdmin,
+        await usdcContract.getAddress()
+      );
 
     const txn = await tokenAdminContract
       .connect(admin)
@@ -1120,6 +1141,83 @@ describe("PropertyToken Test", function () {
       expect(await token.balanceOf(otherAccount.getAddress())).to.equal(
         transferAmount
       );
+    });
+  });
+
+  describe("external token", () => {
+    it("should deploy an external token", async () => {
+      expect(await externalToken.name()).to.equal("ExternalToken");
+      expect(await externalToken.symbol()).to.equal("ET");
+      expect(await externalToken.totalSupply()).to.equal(
+        PROPERTY_TOKEN_INITIAL_SUPPLY
+      );
+    });
+
+    it("should set sale parameters", async () => {
+      // Calculate appropriate values based on seller's balance
+      const sellerBalance = await externalToken.balanceOf(
+        await newSeller.getAddress()
+      );
+      const totalSupply = await externalToken.totalSupply();
+
+      // Target seller ownership is 25% of total supply (different from previous test)
+      const targetSellerOwnership = (BigInt(totalSupply) * 25n) / 100n;
+
+      // Token for sale is sellerBalance - targetSellerOwnership
+      const tokensForSale = sellerBalance - targetSellerOwnership;
+
+      const tokenPrice = ethers.parseUnits("3", 6); // 3 USDC
+
+      await externalToken
+        .connect(externalTokenInitialAdmin)
+        .setSaleParameters(tokensForSale, tokenPrice, targetSellerOwnership);
+
+      expect(await externalToken.tokensForSale()).to.equal(tokensForSale);
+      expect(await externalToken.tokenPrice()).to.equal(tokenPrice);
+      expect(await externalToken.targetSellerOwnership()).to.equal(
+        targetSellerOwnership
+      );
+    });
+
+    describe("with set parameters", () => {
+      beforeEach(async () => {
+        // Calculate appropriate values based on seller's balance
+        const sellerBalance = await externalToken.balanceOf(
+          await newSeller.getAddress()
+        );
+        const totalSupply = await externalToken.totalSupply();
+
+        // Target seller ownership is 25% of total supply (different from previous test)
+        const targetSellerOwnership = (BigInt(totalSupply) * 25n) / 100n;
+
+        // Token for sale is sellerBalance - targetSellerOwnership
+        const tokensForSale = sellerBalance - targetSellerOwnership;
+
+        const tokenPrice = ethers.parseUnits("3", 6); // 3 USDC
+
+        await externalToken
+          .connect(externalTokenInitialAdmin)
+          .setSaleParameters(tokensForSale, tokenPrice, targetSellerOwnership);
+      });
+
+      it("should be able to transfer admin to admin contract", async () => {
+        await externalToken
+          .connect(externalTokenInitialAdmin)
+          .setAdmin(await tokenAdminContract.getAddress());
+
+        expect(await externalToken.admin()).to.equal(
+          await tokenAdminContract.getAddress()
+        );
+
+        await tokenAdminContract
+          .connect(admin)
+          .registerExternalProperty(await externalToken.getAddress());
+        const id = await tokenAdminContract.getTokenCount();
+        const address = await tokenAdminContract
+          .connect(admin)
+          .getPropertyToken(id);
+        expect(await externalToken.getAddress()).to.equal(address);
+      });
     });
   });
 });
