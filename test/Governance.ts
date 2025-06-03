@@ -509,7 +509,7 @@ describe("PropertyToken Test", function () {
         expect(passed).to.be.false;
       });
 
-      describe("Quorum", function () {
+      describe("Quorum Pass", function () {
         beforeEach(async function () {
           const votes = [
             { voter: buyer2, vote: true },
@@ -558,6 +558,58 @@ describe("PropertyToken Test", function () {
           }
           const passed = parsedLog.args.passed;
           expect(passed).to.be.true;
+        });
+      });
+
+      describe("Quorum Fail", function () {
+        beforeEach(async function () {
+          const votes = [
+            { voter: buyer2, vote: false },
+            { voter: buyer3, vote: true },
+            { voter: buyer4, vote: false },
+            { voter: buyer5, vote: false },
+          ];
+
+          for (const vote of votes) {
+            await propertyGovernance
+              .connect(vote.voter)
+              .voteFor(await vote.voter.getAddress(), proposalId, vote.vote);
+          }
+          for (let i = 0; i < DEFAULT_VOTING_PERIOD_IN_BLOCKS; i++) {
+            await ethers.provider.send("evm_mine", []);
+          }
+        });
+
+        it("should finalize a proposal if the quorum has been reached and voting period has ended", async function () {
+          // Move forward to end of voting period by mining blocks
+          for (let i = 0; i < DEFAULT_VOTING_PERIOD_IN_BLOCKS; i++) {
+            await ethers.provider.send("evm_mine", []);
+          }
+          const txn = await propertyGovernance
+            .connect(buyer)
+            .finalizeProposal(proposalId);
+
+          const receipt = await txn.wait();
+          const logs = receipt?.logs;
+          const iface = propertyGovernance.interface;
+          const proposalFinalizedLog = logs?.find((log) => {
+            try {
+              const parsed = iface.parseLog(log);
+              return parsed?.name === "ProposalFinalized";
+            } catch (e) {
+              return false;
+            }
+          });
+
+          if (!proposalFinalizedLog) {
+            throw new Error("ProposalFinalized log not found");
+          }
+          const parsedLog = iface.parseLog(proposalFinalizedLog);
+          if (!parsedLog) {
+            throw new Error("Parsed log not found");
+          }
+          const passed = parsedLog.args.passed;
+          expect(passed).to.be.false;
         });
       });
     });
