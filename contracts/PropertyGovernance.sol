@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
-
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "hardhat/console.sol";
@@ -10,8 +8,9 @@ error CallerNotOwner();
 error InvalidProposal();
 error ProposalAlreadyFinalized();
 error VotingStillActive();
-error InsufficientSupermajority();
-error QuorumNotMet();
+error NoVotingPower();
+error AlreadyVoted();
+error InvalidOption();
 
 contract PropertyGovernance is ReentrancyGuard {
     // Token used for voting
@@ -27,9 +26,9 @@ contract PropertyGovernance is ReentrancyGuard {
     uint256 public constant MIN_VOTING_POWER = 1; // 0.001% minimum voting power (in basis points)
     
     struct Proposal {
-        string description;
-        uint256 yesVotes;
-        uint256 noVotes;
+        string description;            // e.g. “Question 1: How to distribute net income?”
+        string[] options;              // e.g. ["Accumulate", "Distribute", "Accelerate paydown"]
+        uint256[] optionVotes;         // same length as `options`, tracks weighted votes for each option
         bool finalized;
         uint256 startBlock;
         uint256 endBlock;
@@ -42,9 +41,29 @@ contract PropertyGovernance is ReentrancyGuard {
     
     Proposal[] public proposals;
     
-    event ProposalCreated(uint256 indexed proposalId, string description, uint256 startBlock, uint256 endBlock, uint256 quorumPercentage, bool useScaledVoting);
-    event VoteCast(uint256 indexed proposalId, address indexed voter, bool support, uint256 weight, uint256 adjustedWeight);
-    event ProposalFinalized(uint256 indexed proposalId, bool passed, bool quorumMet, bool supermajorityMet);
+    event ProposalCreated(
+        uint256 indexed proposalId,
+        string description,
+        string[] options,
+        uint256 startBlock,
+        uint256 endBlock,
+        uint256 quorumPercentage,
+        bool useScaledVoting
+    );
+    event VoteCast(
+        uint256 indexed proposalId,
+        address indexed voter,
+        uint256 optionIndex,
+        uint256 rawWeight,
+        uint256 adjustedWeight
+    );
+    /// Emitted when a proposal is finalized. We include the final tallies for every option.
+    event ProposalFinalized(
+        uint256 indexed proposalId,
+        uint256[] finalOptionVotes, 
+        bool quorumMet,
+        bool supermajorityMet
+    );
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event GovernanceModeChanged(bool indexed scaledVoting);
     
@@ -145,129 +164,196 @@ contract PropertyGovernance is ReentrancyGuard {
         return totalSupply; // Placeholder - would need holder enumeration in full implementation
     }
 
-    /// @dev One block is 12 seconds
-    /// @param description Short description of the proposal
-    /// @param startBlocksDelay Number of blocks to wait before voting starts
-    /// @param votingPeriod Number of blocks for voting
-    /// @param quorumPercentage Percentage of tokens required to pass a proposal
-    function createProposal(string calldata description, uint256 startBlocksDelay, uint256 votingPeriod, uint256 quorumPercentage) external {
+    // ----------------------------
+    // Create a new multi‐option proposal
+    // ----------------------------
+    /// @param description        Short description of the question/policy
+    /// @param optionList         Array of strings, one for each choice
+    /// @param startBlocksDelay   How many blocks from now until voting opens
+    /// @param votingPeriod       How many blocks voting remains open
+    /// @param quorumPercentage   What % of total supply must vote (hard quorum)
+    function createProposal(string calldata description, string[] calldata optionList, uint256 startBlocksDelay, uint256 votingPeriod, uint256 quorumPercentage) external {
+         // Must hold tokens to propose
         require(token.balanceOf(msg.sender) > 0, "Must own tokens to propose");
-        
-        uint256 proposalId = proposals.length;
-        Proposal storage newProposal = proposals.push();
-        newProposal.description = description;
-        newProposal.startBlock = block.number + startBlocksDelay;
-        newProposal.endBlock = newProposal.startBlock + votingPeriod;
-        newProposal.quorumPercentage = quorumPercentage;
-        
-        // Determine if scaled voting should be used
-        newProposal.useScaledVoting = hasLargeHolders(newProposal.startBlock);
-        
-        if (newProposal.useScaledVoting) {
-            newProposal.totalAdjustedVotingPower = calculateTotalAdjustedVotingPower(newProposal.startBlock);
-        }
-        
-        emit ProposalCreated(proposalId, description, newProposal.startBlock, newProposal.endBlock, quorumPercentage, newProposal.useScaledVoting);
-    }
-    
-    function voteFor(address voter, uint256 proposalId, bool isFor) external nonReentrant {
-        if (proposalId >= proposals.length) revert InvalidProposal();
-        
-        Proposal storage proposal = proposals[proposalId];
-        
-        require(block.number >= proposal.startBlock, "Voting not started");
-        require(block.number <= proposal.endBlock, "Voting ended");
-        require(!proposal.hasVoted[voter], "Already voted");
+        // Must supply at least two options
+        require(optionList.length >= 2, "Need at least two options");
 
-        uint256 tokenBalance = token.getPastVotes(voter, proposal.startBlock);
-        require(tokenBalance > 0, "No voting power");
-            
-        uint256 adjustedWeight = tokenBalance;
-        uint256 votingBasePoints = 10000;
-        // Apply scaled voting if enabled for this proposal
-        if (proposal.useScaledVoting) {
-            uint256 totalSupply = token.getPastTotalSupply(proposal.startBlock);
-            uint256 ownershipBasisPoints = (tokenBalance * 10000) / totalSupply;
-            uint256 votingPowerBasisPoints = calculateVotingPower(ownershipBasisPoints);
-            adjustedWeight = (totalSupply * votingPowerBasisPoints) / votingBasePoints;
+        uint256 proposalId = proposals.length;
+        Proposal storage p = proposals.push();
+
+        p.description = description;
+        p.startBlock = block.number + startBlocksDelay;
+        p.endBlock = p.startBlock + votingPeriod;
+        p.quorumPercentage = quorumPercentage;
+
+        // Copy each option string into storage and initialize vote tally to zero
+        for (uint256 i = 0; i < optionList.length; i++) {
+            p.options.push(optionList[i]);
+            p.optionVotes.push(0);
         }
-        
-        proposal.hasVoted[voter] = true;
-        
-        if (isFor) {
-            proposal.yesVotes += adjustedWeight;
-        } else {
-            proposal.noVotes += adjustedWeight;
+
+        // Decide if scaled voting applies at snapshot
+        p.useScaledVoting = hasLargeHolders(p.startBlock);
+        if (p.useScaledVoting) {
+            p.totalAdjustedVotingPower = calculateTotalAdjustedVotingPower(p.startBlock);
         }
-        
-        emit VoteCast(proposalId, voter, isFor, tokenBalance, adjustedWeight);
+
+        emit ProposalCreated(
+            proposalId,
+            description,
+            optionList,
+            p.startBlock,
+            p.endBlock,
+            quorumPercentage,
+            p.useScaledVoting
+        );
     }
     
+     // ----------------------------
+    // Cast a vote for a given optionIndex
+    // ----------------------------
+    /// @param proposalId    Which proposal to vote on
+    /// @param optionIndex   Index into p.options (0 ≤ optionIndex < p.options.length)
+    function voteOption(uint256 proposalId, uint256 optionIndex) external nonReentrant {
+        if (proposalId >= proposals.length) revert InvalidProposal();
+        Proposal storage p = proposals[proposalId];
+
+        // Only during the voting window
+        require(block.number >= p.startBlock, "Voting not started");
+        require(block.number <= p.endBlock, "Voting ended");
+
+        // Only one vote per address, per proposal
+        if (p.hasVoted[msg.sender]) revert AlreadyVoted();
+
+        // Must have had nonzero balance at snapshot
+        uint256 rawBalance = token.getPastVotes(msg.sender, p.startBlock);
+        if (rawBalance == 0) revert NoVotingPower();
+
+        // Must pick a valid option index
+        if (optionIndex >= p.options.length) revert InvalidOption();
+
+        // Compute adjusted voting weight
+        uint256 adjustedWeight = rawBalance;
+        if (p.useScaledVoting) {
+            uint256 totalSupply = token.getPastTotalSupply(p.startBlock);
+            uint256 ownershipBP = (rawBalance * 10000) / totalSupply;
+            uint256 votingBP = calculateVotingPower(ownershipBP);
+            adjustedWeight = (totalSupply * votingBP) / 10000;
+        }
+
+        // Record the vote
+        p.hasVoted[msg.sender] = true;
+        p.optionVotes[optionIndex] += adjustedWeight;
+
+        emit VoteCast(proposalId, msg.sender, optionIndex, rawBalance, adjustedWeight);
+    }
+    
+    // ----------------------------
+    // Finalize a multi‐option proposal
+    // ----------------------------
+    /// Marks it finalized and emits all vote tallies.
     function finalizeProposal(uint256 proposalId) external nonReentrant {
         if (proposalId >= proposals.length) revert InvalidProposal();
-        
-        Proposal storage proposal = proposals[proposalId];
-        
-        if (proposal.finalized) revert ProposalAlreadyFinalized();
-        if (block.number <= proposal.endBlock) revert VotingStillActive();
-        
-        uint256 totalVotes = proposal.yesVotes + proposal.noVotes;
-        uint256 totalSupplyAtSnapshot = proposal.useScaledVoting ? 
-            proposal.totalAdjustedVotingPower : 
-            token.getPastTotalSupply(proposal.startBlock);
-            
-        // Check quorum
-        bool quorumReached = (totalVotes * 100) >= (totalSupplyAtSnapshot * proposal.quorumPercentage);
-        
-        // Soft quorum mechanism - if regular quorum not met, check minimum participation
-        bool softQuorumMet = false;
-        if (!quorumReached) {
-            uint256 participationPercentage = (totalVotes * 100) / totalSupplyAtSnapshot;
-            softQuorumMet = participationPercentage >= MIN_PARTICIPATION_THRESHOLD;
+        Proposal storage p = proposals[proposalId];
+
+        if (p.finalized) revert ProposalAlreadyFinalized();
+        if (block.number <= p.endBlock) revert VotingStillActive();
+
+        // Tally total votes cast
+        uint256 totalCast = 0;
+        for (uint256 i = 0; i < p.optionVotes.length; i++) {
+            totalCast += p.optionVotes[i];
         }
-        
-        // Check supermajority (60% of votes cast must be in favor)
-        bool supermajorityMet = (proposal.yesVotes * 100) >= (totalVotes * SUPERMAJORITY_THRESHOLD);
-        
-        // Proposal passes if:
-        // 1. (Quorum reached OR soft quorum met) AND
-        // 2. Supermajority of yes votes AND 
-        // 3. More yes than no votes
-        bool passed = (quorumReached || softQuorumMet) && 
-                     supermajorityMet && 
-                     proposal.yesVotes > proposal.noVotes;
-        
-        proposal.finalized = true;
-        
-        emit ProposalFinalized(proposalId, passed, quorumReached || softQuorumMet, supermajorityMet);
+
+        // Determine total supply‐at‐snapshot (adjusted or raw)
+        uint256 supplyAtSnapshot = p.useScaledVoting
+            ? p.totalAdjustedVotingPower
+            : token.getPastTotalSupply(p.startBlock);
+
+        // Hard quorum check: totalCast ≥ quorumPercentage% of supplyAtSnapshot
+        bool quorumReached = (totalCast * 100) >= (supplyAtSnapshot * p.quorumPercentage);
+
+        // Soft quorum fallback if hard quorum fails
+        bool softReached = false;
+        if (!quorumReached) {
+            uint256 participationPct = (totalCast * 100) / supplyAtSnapshot;
+            softReached = participationPct >= MIN_PARTICIPATION_THRESHOLD;
+        }
+
+        // Supermajority check: does the top‐voted option have ≥ 60% of all votes cast?
+        // (Find the largest `optionVotes[i]` first.)
+        uint256 maxVotes = 0;
+        for (uint256 i = 0; i < p.optionVotes.length; i++) {
+            if (p.optionVotes[i] > maxVotes) {
+                maxVotes = p.optionVotes[i];
+            }
+        }
+        // Was 60% supermajority of all votes cast?
+        bool supermajority = totalCast > 0 && (maxVotes * 100) >= (totalCast * SUPERMAJORITY_THRESHOLD);
+
+        p.finalized = true;
+
+        // Emit final tallies and flags; off‐chain logic can pick “which index i had maxVotes”
+        emit ProposalFinalized(proposalId, p.optionVotes, (quorumReached || softReached), supermajority);
     }
     
-    function getProposal(uint256 proposalId) external view returns (
-        string memory description,
-        uint256 yesVotes,
-        uint256 noVotes,
-        bool finalized,
-        uint256 startBlock,
-        uint256 endBlock,
-        uint256 quorumPercentage,
-        bool useScaledVoting,
-        uint256 totalAdjustedVotingPower
-    ) {
+    /// Returns everything except the mapping and dynamic arrays must be read separately.
+    function getProposalBasics(uint256 proposalId)
+        external
+        view
+        returns (
+            string memory description,
+            uint256 startBlock,
+            uint256 endBlock,
+            uint256 quorumPercentage,
+            bool useScaledVoting,
+            uint256 totalAdjustedVotingPower,
+            bool finalized,
+            uint256 optionsCount
+        )
+    {
         if (proposalId >= proposals.length) revert InvalidProposal();
-        
-        Proposal storage proposal = proposals[proposalId];
-        
+        Proposal storage p = proposals[proposalId];
         return (
-            proposal.description,
-            proposal.yesVotes,
-            proposal.noVotes,
-            proposal.finalized,
-            proposal.startBlock,
-            proposal.endBlock,
-            proposal.quorumPercentage,
-            proposal.useScaledVoting,
-            proposal.totalAdjustedVotingPower
+            p.description,
+            p.startBlock,
+            p.endBlock,
+            p.quorumPercentage,
+            p.useScaledVoting,
+            p.totalAdjustedVotingPower,
+            p.finalized,
+            p.options.length
         );
+    }
+
+    /// Fetch a single option’s description
+    function getProposalOption(uint256 proposalId, uint256 optionIndex)
+        external
+        view
+        returns (string memory)
+    {
+        if (proposalId >= proposals.length) revert InvalidProposal();
+        Proposal storage p = proposals[proposalId];
+        if (optionIndex >= p.options.length) revert InvalidOption();
+        return p.options[optionIndex];
+    }
+
+    /// Fetch a single option’s final vote tally (0 if not yet voted/finalized)
+    function getOptionVotes(uint256 proposalId, uint256 optionIndex)
+        external
+        view
+        returns (uint256)
+    {
+        if (proposalId >= proposals.length) revert InvalidProposal();
+        Proposal storage p = proposals[proposalId];
+        if (optionIndex >= p.optionVotes.length) revert InvalidOption();
+        return p.optionVotes[optionIndex];
+    }
+
+    /// Fetch whether an address has voted on a given proposal
+    function hasVotedOn(uint256 proposalId, address voter) external view returns (bool) {
+        if (proposalId >= proposals.length) revert InvalidProposal();
+        return proposals[proposalId].hasVoted[voter];
     }
     
     function proposalsLength() external view returns (uint256) {
