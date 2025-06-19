@@ -9,13 +9,16 @@ module.exports = {
         settings: {
           optimizer: {
             enabled: true,
-            runs: 1,
+            runs: 1000,
           },
         },
       },
     ],
   },
   networks: {
+    hardhat: {
+      allowUnlimitedContractSize: true,
+    },
     base: {
       url: "https://sepolia.base.org", // Base Sepolia RPC
       chainId: 84532,

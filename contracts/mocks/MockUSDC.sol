@@ -3,11 +3,11 @@ pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
-contract MockERC20 is ERC20 {
+contract MockUSDC is ERC20 {
     uint8 private _decimals;
 
-    constructor() ERC20("MockToken", "MTK") {
-        _decimals = 6; // USDC has 6 decimals
+    constructor() ERC20("MockUSDC", "MockUSDC") {
+        _decimals = 6;
     }
 
     function decimals() public view override returns (uint8) {
@@ -17,4 +17,4 @@ contract MockERC20 is ERC20 {
     function mint(address to, uint256 amount) external {
         _mint(to, amount);
     }
-} 
+}
