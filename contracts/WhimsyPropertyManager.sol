@@ -4,7 +4,6 @@ pragma solidity ^0.8.27;
 
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "./WhimsyPropertyToken.sol";
-import "hardhat/console.sol";
 
 error OnlyOperators();
 
