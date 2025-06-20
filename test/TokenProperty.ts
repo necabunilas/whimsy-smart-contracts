@@ -86,6 +86,9 @@ beforeEach(async () => {
   USDC = await USDCContract.deploy();
   WhimsyManager = await WhimsyManagerContract.deploy(WhimsyAdmin.getAddress());
   await WhimsyAdmin.setPropertyManagerAddress(WhimsyManager.getAddress());
+  await SecondaryWhimsyAdmin.setPropertyManagerAddress(
+    WhimsyManager.getAddress()
+  );
 });
 
 const deployProperty = async (): Promise<WhimsyPropertyToken> => {
@@ -399,6 +402,80 @@ describe("should be able to end sale", async () => {
       parseToUnits((1).toString())
     );
   });
+
+  it("should be able to end sale automatically", async () => {
+    const property = await deployProperty();
+
+    const approveAndMint = async (buyer: Signer, mintAmount: string) => {
+      await USDC.mint(buyer.getAddress(), parseToUnits(mintAmount));
+      await USDC.connect(buyer).approve(
+        await property.getAddress(),
+        parseToUnits(mintAmount)
+      );
+    };
+
+    await approveAndMint(eltonBuyer, "100");
+    await approveAndMint(simonBuyer, "100");
+    await approveAndMint(iwaBuyer, "100");
+    await approveAndMint(michaelBuyer, "100");
+    await approveAndMint(elyBuyer, "100");
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        eltonBuyer.getAddress(),
+        parseToUnits("15")
+      )
+    ).to.be.not.rejected;
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        simonBuyer.getAddress(),
+        parseToUnits("15")
+      )
+    ).to.be.not.rejected;
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        iwaBuyer.getAddress(),
+        parseToUnits("15")
+      )
+    ).to.be.not.rejected;
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        michaelBuyer.getAddress(),
+        parseToUnits("15")
+      )
+    ).to.be.not.rejected;
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        elyBuyer.getAddress(),
+        parseToUnits("15")
+      )
+    ).to.be.rejectedWith("Amount greater than available");
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        elyBuyer.getAddress(),
+        parseToUnits("10")
+      )
+    ).to.be.not.rejected;
+
+    await expect(
+      WhimsyAdmin.buyTokens(
+        FIRST_PROPERTY_ID,
+        elyBuyer.getAddress(),
+        parseToUnits("1")
+      )
+    ).to.be.rejectedWith("Sale already ended");
+  });
 });
 
 describe("should be able to limit transfer from seller wallet", async () => {
@@ -589,6 +666,8 @@ describe("should be able to still transact after changing of property admin cont
         .connect(seller)
         .transfer(simonBuyer.getAddress(), parseToUnits("15"))
     ).to.be.not.rejected;
+
+    await SecondaryWhimsyAdmin.toggleTransfers(FIRST_PROPERTY_ID);
 
     const generatedSignature = await generateSignature(
       await simonBuyer.getAddress(),

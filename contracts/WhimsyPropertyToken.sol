@@ -33,7 +33,7 @@ contract WhimsyPropertyToken is
     IERC20 public paymentToken;
     IWhimsyPropertyManager public propertyManager;
 
-    bool public transfersEnabled = true;
+    bool public transfersEnabled = false;
     bool public requireSignatureOnTransfer = true;
     mapping(bytes32 => bool) public bufferUsed;
 
@@ -269,6 +269,7 @@ contract WhimsyPropertyToken is
         require(currentSale.isOpen, "Sale already ended");
 
         currentSale.isOpen = false;
+        transfersEnabled = true;
 
         emit SaleEnded(
             currentSale.totalRaised,
@@ -311,6 +312,8 @@ contract WhimsyPropertyToken is
 
         if (currentSale.totalRemainingTokens == 0) {
             currentSale.isOpen = false;
+
+            transfersEnabled = true;
             emit SaleEnded(
                 currentSale.totalRaised,
                 currentSale.totalTokensSold,
@@ -376,7 +379,12 @@ contract WhimsyPropertyToken is
         );
 
         require(
-            transfersEnabled || from == address(0) || to == address(0),
+            transfersEnabled ||
+                (!transfersEnabled &&
+                    currentSale.isOpen &&
+                    from == propertySeller) ||
+                from == address(0) ||
+                to == address(0),
             "Transfers are disabled"
         );
 
