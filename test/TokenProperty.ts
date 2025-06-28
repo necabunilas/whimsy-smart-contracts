@@ -13,6 +13,7 @@ import {
   WhimsyPropertyTokenAdmin,
   WhimsyPropertyManager,
   MockUSDC,
+  WhimsyPropertyTokenFactory,
 } from "../typechain-types";
 import { expect } from "chai";
 import { randomBytes } from "crypto";
@@ -34,6 +35,7 @@ let WhimsyAdmin: WhimsyPropertyTokenAdmin;
 let SecondaryWhimsyAdmin: WhimsyPropertyTokenAdmin;
 let WhimsyManager: WhimsyPropertyManager;
 let USDC: MockUSDC;
+let WhimsyFactory: WhimsyPropertyTokenFactory;
 
 const parseToUnits = (amount: string) => {
   return parseUnits(amount, 6);
@@ -71,6 +73,10 @@ beforeEach(async () => {
     "WhimsyPropertyManager"
   );
 
+  const WhimsyTokenFactoryContract = await ethers.getContractFactory(
+    "WhimsyPropertyTokenFactory"
+  );
+
   const USDCContract = await ethers.getContractFactory("MockUSDC");
 
   WhimsyAdmin = await WhimsyAdminContract.deploy(
@@ -83,12 +89,18 @@ beforeEach(async () => {
     defaultSigner.getAddress()
   );
 
+  WhimsyFactory = await WhimsyTokenFactoryContract.deploy(
+    WhimsyAdmin.getAddress()
+  );
+
   USDC = await USDCContract.deploy();
   WhimsyManager = await WhimsyManagerContract.deploy(WhimsyAdmin.getAddress());
   await WhimsyAdmin.setPropertyManagerAddress(WhimsyManager.getAddress());
   await SecondaryWhimsyAdmin.setPropertyManagerAddress(
     WhimsyManager.getAddress()
   );
+
+  await WhimsyAdmin.setTokenFactory(WhimsyFactory.getAddress());
 });
 
 const deployProperty = async (): Promise<WhimsyPropertyToken> => {
@@ -103,7 +115,6 @@ const deployProperty = async (): Promise<WhimsyPropertyToken> => {
   );
 
   const tokenAddress = await WhimsyAdmin.properties(FIRST_PROPERTY_ID);
-
   return await ethers.getContractAt("WhimsyPropertyToken", tokenAddress);
 };
 
@@ -170,7 +181,7 @@ describe("should be able to deploy property token", async () => {
     expect(await property.decimals()).to.be.equals(await USDC.decimals());
   });
 
-  it("check if seller gets his part", async () => {
+  it("check if whimsy gets his part", async () => {
     const property = await deployProperty();
 
     expect(await property.balanceOf(whimsyAddress.getAddress())).to.be.equals(
@@ -178,7 +189,7 @@ describe("should be able to deploy property token", async () => {
     );
   });
 
-  it("check if whimsy recipient address gets his part", async () => {
+  it("check if seller gets his part", async () => {
     const property = await deployProperty();
 
     expect(await property.balanceOf(seller.getAddress())).to.be.equals(

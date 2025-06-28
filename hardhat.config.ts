@@ -9,7 +9,7 @@ module.exports = {
         settings: {
           optimizer: {
             enabled: true,
-            runs: 1000,
+            runs: 10,
           },
         },
       },
@@ -17,7 +17,7 @@ module.exports = {
   },
   networks: {
     hardhat: {
-      allowUnlimitedContractSize: true,
+      // allowUnlimitedContractSize: true,
     },
     base: {
       url: "https://sepolia.base.org", // Base Sepolia RPC

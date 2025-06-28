@@ -3,8 +3,11 @@
 pragma solidity ^0.8.27;
 
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "./WhimsyPropertyToken.sol";
 import "./interfaces/IWhimsyPropertyManager.sol";
+import "./interfaces/IWhimsyPropertyTokenFactory.sol";
+
+import "./interfaces/IWhimsyPropertyToken.sol";
+import "hardhat/console.sol";
 
 error OnlyOperators();
 
@@ -19,6 +22,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
     address public signer;
     bool public supportsPropertyCalls = true;
     IWhimsyPropertyManager public propertyManager;
+    IWhimsyPropertyTokenFactory public tokenFactory;
     mapping(address => bool) public operators;
 
     modifier onlyOperators() {
@@ -54,6 +58,10 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         signer = newSigner;
 
         operators[msg.sender] = true;
+    }
+
+    function setTokenFactory(address factory) public onlyOwner {
+        tokenFactory = IWhimsyPropertyTokenFactory(factory);
     }
 
     function setPropertyManagerAddress(address manager) public onlyOwner {
@@ -98,7 +106,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         uint256 saleAmount,
         uint256 pricePerOne
     ) public onlyOperators {
-        WhimsyPropertyToken newPropertyToken = new WhimsyPropertyToken(
+        address newPropertyToken = tokenFactory.deployToken(
             name,
             symbol,
             paymentToken,
@@ -109,11 +117,11 @@ contract WhimsyPropertyTokenAdmin is Ownable {
             pricePerOne
         );
 
-        uint256 id = propertyManager.addProperty(address(newPropertyToken));
+        uint256 id = propertyManager.addProperty(newPropertyToken);
 
         emit PropertyDeployed(
             id,
-            address(newPropertyToken),
+            newPropertyToken,
             name,
             symbol,
             seller,
@@ -135,14 +143,14 @@ contract WhimsyPropertyTokenAdmin is Ownable {
     function toggleRequireSignatureOnTransfer(
         uint256 propertyId
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .toggleRequireSignatureOnTransfer();
     }
 
     function toggleTransfers(
         uint256 propertyId
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .toggleTransfers();
     }
 
@@ -150,7 +158,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         uint256 propertyId,
         address newSeller
     ) public validId(propertyId) onlyOwner {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .updateSellerAddress(newSeller);
     }
 
@@ -158,7 +166,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         uint256 propertyId,
         uint256 amount
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId)).mintTokens(
+        IWhimsyPropertyToken(propertyManager.properties(propertyId)).mintTokens(
             amount
         );
     }
@@ -168,7 +176,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         address buyer,
         uint256 amount
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .reserveTokensFor(buyer, amount);
     }
 
@@ -177,7 +185,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         address buyer,
         uint256 amount
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .buyTokensFor(buyer, amount);
     }
 
@@ -185,21 +193,21 @@ contract WhimsyPropertyTokenAdmin is Ownable {
         uint256 propertyId,
         address buyer
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId))
+        IWhimsyPropertyToken(propertyManager.properties(propertyId))
             .cancelReservationFor(buyer);
     }
 
     function endSale(
         uint256 propertyId
     ) public validId(propertyId) onlyOperators {
-        WhimsyPropertyToken(propertyManager.properties(propertyId)).endSale();
+        IWhimsyPropertyToken(propertyManager.properties(propertyId)).endSale();
     }
 
     function clawback(
         uint256 propertyId,
         address tokenOwner
     ) public validId(propertyId) onlyOwner {
-        WhimsyPropertyToken property = WhimsyPropertyToken(
+        IWhimsyPropertyToken property = IWhimsyPropertyToken(
             propertyManager.properties(propertyId)
         );
         uint256 balance = property.balanceOf(tokenOwner);
