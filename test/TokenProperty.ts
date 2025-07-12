@@ -14,6 +14,7 @@ import {
   WhimsyPropertyManager,
   MockUSDC,
   WhimsyPropertyTokenFactory,
+  WhimsyPropertyGovernanceAdmin,
 } from "../typechain-types";
 import { expect } from "chai";
 import { randomBytes } from "crypto";
@@ -36,6 +37,7 @@ let SecondaryWhimsyAdmin: WhimsyPropertyTokenAdmin;
 let WhimsyManager: WhimsyPropertyManager;
 let USDC: MockUSDC;
 let WhimsyFactory: WhimsyPropertyTokenFactory;
+let GovernanceAdmin: WhimsyPropertyGovernanceAdmin;
 
 const parseToUnits = (amount: string) => {
   return parseUnits(amount, 6);
@@ -77,6 +79,10 @@ beforeEach(async () => {
     "WhimsyPropertyTokenFactory"
   );
 
+  const WhimsyGovernanceAdminContract = await ethers.getContractFactory(
+    "WhimsyPropertyGovernanceAdmin"
+  );
+
   const USDCContract = await ethers.getContractFactory("MockUSDC");
 
   WhimsyAdmin = await WhimsyAdminContract.deploy(
@@ -93,6 +99,8 @@ beforeEach(async () => {
     WhimsyAdmin.getAddress()
   );
 
+  GovernanceAdmin = await WhimsyGovernanceAdminContract.deploy();
+
   USDC = await USDCContract.deploy();
   WhimsyManager = await WhimsyManagerContract.deploy(WhimsyAdmin.getAddress());
   await WhimsyAdmin.setPropertyManagerAddress(WhimsyManager.getAddress());
@@ -101,6 +109,7 @@ beforeEach(async () => {
   );
 
   await WhimsyAdmin.setTokenFactory(WhimsyFactory.getAddress());
+  await WhimsyManager.setGovernanceAdmin(GovernanceAdmin.getAddress());
 });
 
 const deployProperty = async (): Promise<WhimsyPropertyToken> => {

@@ -7,19 +7,11 @@ import "./interfaces/IWhimsyPropertyManager.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 
 contract WhimsyPropertyGovernanceAdmin is Ownable {
-    IWhimsyPropertyManager public propertyManager;
-
-    constructor(address manager) Ownable(msg.sender) {
-        propertyManager = IWhimsyPropertyManager(manager);
-    }
-
-    function setPropertyManager(address manager) public onlyOwner {
-        propertyManager = IWhimsyPropertyManager(manager);
-    }
+    constructor() Ownable(msg.sender) {}
 
     function deployGovernance(
         string memory _name,
-        ERC20Votes _token
+        address _token
     ) public returns (address) {
         WhimsyPropertyGovernance governance = new WhimsyPropertyGovernance(
             _name,

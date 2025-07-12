@@ -366,6 +366,11 @@ contract WhimsyPropertyToken is
         uint256 value
     ) internal override(ERC20, ERC20Votes) {
         _beforeTokenTransfer(from, to, value);
+
+        if (delegates(to) != address(0)) {
+            _delegate(to, to);
+        }
+
         super._update(from, to, value);
     }
 

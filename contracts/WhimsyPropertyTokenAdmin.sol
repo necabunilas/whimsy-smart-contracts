@@ -117,7 +117,7 @@ contract WhimsyPropertyTokenAdmin is Ownable {
             pricePerOne
         );
 
-        uint256 id = propertyManager.addProperty(newPropertyToken);
+        uint256 id = propertyManager.addProperty(name, newPropertyToken);
 
         emit PropertyDeployed(
             id,
@@ -131,11 +131,12 @@ contract WhimsyPropertyTokenAdmin is Ownable {
     }
 
     function registerExternalProperty(
+        string memory name,
         address tokenAddress
     ) external onlyOperators {
         require(tokenAddress != address(0), "Zero Address");
 
-        uint256 id = propertyManager.addProperty(tokenAddress);
+        uint256 id = propertyManager.addProperty(name, tokenAddress);
 
         emit NewExternalProperty(id, tokenAddress);
     }

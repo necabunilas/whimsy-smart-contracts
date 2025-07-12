@@ -3,6 +3,7 @@
 pragma solidity ^0.8.27;
 
 interface IWhimsyPropertyToken {
+    function propertySeller() external returns (address);
     function toggleRequireSignatureOnTransfer() external;
     function toggleTransfers() external;
     function updateSellerAddress(address newSeller) external;
